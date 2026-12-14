@@ -1,0 +1,1000 @@
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import {
+  AppSettings,
+  Client,
+  Session,
+  SessionStatus,
+  SessionType,
+  SessionZoneItem,
+  WhatsappJob,
+  WhatsappJobKind,
+  WhatsappJobStatus,
+  Zone,
+} from './types';
+import { addDaysIso } from './correction';
+import { normalizePhone } from './contactParser';
+
+export function isSupabaseConfigured(): boolean {
+  return Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+let cachedSupabase: SupabaseClient | null = null;
+function getSupabase(): SupabaseClient {
+  if (!cachedSupabase) {
+    cachedSupabase = createClient(
+      process.env.SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY!,
+      { auth: { persistSession: false, autoRefreshToken: false } }
+    );
+  }
+  return cachedSupabase;
+}
+
+export function renderMessageTemplate(template: string, client: Client): string {
+  const displayName = client.full_name?.trim() || client.code;
+  return template
+    .replace(/\{\{ad\}\}/gi, displayName)
+    .replace(/\{\{kod\}\}/gi, client.code);
+}
+
+// ============================================================================
+// Lokal JSON Yaddaş (Supabase env təyin edilmədikdə lokal test/demo üçün)
+// ============================================================================
+interface LocalDbShape {
+  clients: Client[];
+  zones: Zone[];
+  sessions: Session[];
+  whatsapp_jobs: WhatsappJob[];
+  settings: AppSettings;
+}
+
+const LOCAL_DB_PATH = path.join(process.cwd(), '.data', 'db.json');
+
+function createSeedData(): LocalDbShape {
+  const now = new Date();
+  const isoAgo = (days: number, hour = 14) => {
+    const d = new Date(now.getTime() - days * 86400000);
+    d.setHours(hour, 0, 0, 0);
+    return d.toISOString();
+  };
+  const isoToday = (hour: number, minute = 0) => {
+    const d = new Date(now);
+    d.setHours(hour, minute, 0, 0);
+    return d.toISOString();
+  };
+
+  const zones: Zone[] = [
+    { id: 'z-1', name: 'Üz', default_price: 15, sort_order: 1, is_active: true },
+    { id: 'z-2', name: 'Qoltuqaltı', default_price: 10, sort_order: 2, is_active: true },
+    { id: 'z-3', name: 'Qol (tam)', default_price: 25, sort_order: 3, is_active: true },
+    { id: 'z-4', name: 'Qol (yarım)', default_price: 15, sort_order: 4, is_active: true },
+    { id: 'z-5', name: 'Bikini (dərin)', default_price: 25, sort_order: 5, is_active: true },
+    { id: 'z-6', name: 'Ayaq (tam)', default_price: 40, sort_order: 6, is_active: true },
+    { id: 'z-7', name: 'Ayaq (dizdən aşağı)', default_price: 25, sort_order: 7, is_active: true },
+    { id: 'z-8', name: 'Bel', default_price: 20, sort_order: 8, is_active: true },
+    { id: 'z-9', name: 'Qarın', default_price: 15, sort_order: 9, is_active: true },
+    { id: 'z-10', name: 'Bütün bədən', default_price: 85, sort_order: 10, is_active: true },
+  ];
+
+  const c1: Client = {
+    id: 'c-1042',
+    code: 'M1042',
+    full_name: 'Aysel Əliyeva',
+    phone: '+994503214567',
+    notes: 'Həssas dəri, aşağı güc',
+    icloud_href: null,
+    icloud_etag: null,
+    pending_contact_push: false,
+    created_at: isoAgo(30),
+    updated_at: isoAgo(10),
+  };
+  const c2: Client = {
+    id: 'c-1085',
+    code: 'M1085',
+    full_name: 'Nərmin Həsənova',
+    phone: '+994557891234',
+    notes: '',
+    icloud_href: null,
+    icloud_etag: null,
+    pending_contact_push: false,
+    created_at: isoAgo(25),
+    updated_at: isoAgo(13),
+  };
+  const c3: Client = {
+    id: 'c-1103',
+    code: 'M1103',
+    full_name: 'Günel Məmmədova',
+    phone: '+994704569876',
+    notes: 'Bütün bədən paketi',
+    icloud_href: null,
+    icloud_etag: null,
+    pending_contact_push: false,
+    created_at: isoAgo(18),
+    updated_at: isoAgo(3),
+  };
+  const c4: Client = {
+    id: 'c-1120',
+    code: 'M1120',
+    full_name: 'Leyla Quliyeva',
+    phone: '+994516543210',
+    notes: '',
+    icloud_href: null,
+    icloud_etag: null,
+    pending_contact_push: false,
+    created_at: isoAgo(40),
+    updated_at: isoAgo(20),
+  };
+  const c5: Client = {
+    id: 'c-0912',
+    code: 'M0912',
+    full_name: 'Günay Kərimova',
+    phone: '+994508887766',
+    notes: 'Uzun müddətdir gəlməyən nümunə müştəri',
+    icloud_href: null,
+    icloud_etag: null,
+    pending_contact_push: false,
+    created_at: isoAgo(90),
+    updated_at: isoAgo(68),
+  };
+
+  const s1Time = isoAgo(10, 15);
+  const s2Time = isoAgo(13, 12);
+  const s3Time = isoAgo(3, 16);
+  const s4Time = isoToday(15, 30);
+  const s5Time = isoToday(17, 0);
+  const s6Time = isoAgo(68, 13);
+
+  const sessions: Session[] = [
+    {
+      id: 's-1',
+      client_id: c1.id,
+      session_type: 'main',
+      status: 'completed',
+      scheduled_at: s1Time,
+      duration_minutes: 45,
+      zones: [
+        { zone_id: 'z-2', name: 'Qoltuqaltı', price: 10 },
+        { zone_id: 'z-3', name: 'Qol (tam)', price: 25 },
+        { zone_id: 'z-5', name: 'Bikini (dərin)', price: 25 },
+      ],
+      total_price: 60,
+      correction_deadline: addDaysIso(s1Time, 14),
+      parent_session_id: null,
+      notes: '',
+      created_at: s1Time,
+      updated_at: s1Time,
+    },
+    {
+      id: 's-2',
+      client_id: c2.id,
+      session_type: 'main',
+      status: 'completed',
+      scheduled_at: s2Time,
+      duration_minutes: 60,
+      zones: [
+        { zone_id: 'z-6', name: 'Ayaq (tam)', price: 40 },
+        { zone_id: 'z-1', name: 'Üz', price: 15 },
+      ],
+      total_price: 55,
+      correction_deadline: addDaysIso(s2Time, 14),
+      parent_session_id: null,
+      notes: '',
+      created_at: s2Time,
+      updated_at: s2Time,
+    },
+    {
+      id: 's-3',
+      client_id: c3.id,
+      session_type: 'main',
+      status: 'completed',
+      scheduled_at: s3Time,
+      duration_minutes: 75,
+      zones: [{ zone_id: 'z-10', name: 'Bütün bədən', price: 85 }],
+      total_price: 80,
+      correction_deadline: addDaysIso(s3Time, 14),
+      parent_session_id: null,
+      notes: '5 AZN endirim edildi',
+      created_at: s3Time,
+      updated_at: s3Time,
+    },
+    {
+      id: 's-4',
+      client_id: c4.id,
+      session_type: 'main',
+      status: 'scheduled',
+      scheduled_at: s4Time,
+      duration_minutes: 45,
+      zones: [
+        { zone_id: 'z-2', name: 'Qoltuqaltı', price: 10 },
+        { zone_id: 'z-7', name: 'Ayaq (dizdən aşağı)', price: 25 },
+      ],
+      total_price: 35,
+      correction_deadline: addDaysIso(s4Time, 14),
+      parent_session_id: null,
+      notes: '',
+      created_at: now.toISOString(),
+      updated_at: now.toISOString(),
+    },
+    {
+      id: 's-5',
+      client_id: c1.id,
+      session_type: 'correction',
+      status: 'scheduled',
+      scheduled_at: s5Time,
+      duration_minutes: 20,
+      zones: [{ zone_id: 'z-3', name: 'Qol (tam)', price: 0 }],
+      total_price: 0,
+      correction_deadline: null,
+      parent_session_id: 's-1',
+      notes: '14 günlük pulsuz korreksiya',
+      created_at: now.toISOString(),
+      updated_at: now.toISOString(),
+    },
+    {
+      id: 's-6',
+      client_id: c5.id,
+      session_type: 'main',
+      status: 'completed',
+      scheduled_at: s6Time,
+      duration_minutes: 45,
+      zones: [
+        { zone_id: 'z-6', name: 'Ayaq (tam)', price: 40 },
+        { zone_id: 'z-2', name: 'Qoltuqaltı', price: 10 },
+      ],
+      total_price: 50,
+      correction_deadline: addDaysIso(s6Time, 14),
+      parent_session_id: null,
+      notes: '',
+      created_at: s6Time,
+      updated_at: s6Time,
+    },
+  ];
+
+  const settings: AppSettings = {
+    id: 1,
+    salon_name: 'Lazer Studio',
+    calendar_token: 'demo-calendar-token-987654',
+    shortcut_token: 'demo-shortcut-token-123456',
+    day10_template:
+      'Salam, {{ad}}! Lazer epilyasiya seansınızdan 10 gün keçdi. Pulsuz korreksiya üçün son 4 gününüz qalıb. Uyğun vaxt təyin etmək istəyirsinizsə yazın.',
+    day13_template:
+      'Salam, {{ad}}! Xatırladaq ki, pulsuz korreksiya müddətiniz sabah (14-cü gün) bitir. Gəlmək istəyirsinizsə bu gün vaxt təyin edək.',
+    auto_send_reminders: false,
+    reminder_send_hour: 10,
+    icloud_apple_id: null,
+    icloud_app_password: null,
+    icloud_last_sync_at: null,
+    wa_status: 'disconnected',
+    wa_qr: null,
+    wa_phone: null,
+    wa_last_seen_at: null,
+  };
+
+  const whatsapp_jobs: WhatsappJob[] = [
+    {
+      id: 'j-1',
+      client_id: c1.id,
+      session_id: 's-1',
+      kind: 'reminder_day10',
+      phone: c1.phone,
+      message_text: renderMessageTemplate(settings.day10_template, c1),
+      scheduled_for: isoToday(10, 0),
+      status: 'pending',
+      error_message: null,
+      sent_at: null,
+      created_at: s1Time,
+    },
+    {
+      id: 'j-2',
+      client_id: c2.id,
+      session_id: 's-2',
+      kind: 'reminder_day13',
+      phone: c2.phone,
+      message_text: renderMessageTemplate(settings.day13_template, c2),
+      scheduled_for: isoToday(10, 0),
+      status: 'pending',
+      error_message: null,
+      sent_at: null,
+      created_at: s2Time,
+    },
+  ];
+
+  return { clients: [c1, c2, c3, c4, c5], zones, sessions, whatsapp_jobs, settings };
+}
+
+function readLocalDb(): LocalDbShape {
+  try {
+    if (fs.existsSync(LOCAL_DB_PATH)) {
+      const raw = fs.readFileSync(LOCAL_DB_PATH, 'utf-8');
+      return JSON.parse(raw) as LocalDbShape;
+    }
+  } catch {
+    // yenidən yarat
+  }
+  const seed = createSeedData();
+  writeLocalDb(seed);
+  return seed;
+}
+
+function writeLocalDb(data: LocalDbShape) {
+  const dir = path.dirname(LOCAL_DB_PATH);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(LOCAL_DB_PATH, JSON.stringify(data, null, 2), 'utf-8');
+}
+
+// ============================================================================
+// Birləşdirilmiş Data API
+// ============================================================================
+export const db = {
+  async getSettings(): Promise<AppSettings> {
+    if (!isSupabaseConfigured()) {
+      const s = readLocalDb().settings;
+      return {
+        ...s,
+        icloud_app_password_set: Boolean(s.icloud_app_password),
+        icloud_app_password: null,
+      };
+    }
+    const { data, error } = await getSupabase()
+      .from('app_settings')
+      .select('*')
+      .eq('id', 1)
+      .single();
+    if (error) throw new Error(error.message);
+    return {
+      ...data,
+      icloud_app_password_set: Boolean(data.icloud_app_password),
+      icloud_app_password: null,
+    };
+  },
+
+  async updateSettings(
+    patch: Partial<AppSettings> & { icloud_app_password?: string | null }
+  ): Promise<AppSettings> {
+    const cleanPatch: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    const allowed: (keyof AppSettings)[] = [
+      'salon_name',
+      'day10_template',
+      'day13_template',
+      'auto_send_reminders',
+      'reminder_send_hour',
+      'icloud_apple_id',
+    ];
+    for (const k of allowed) {
+      if (patch[k] !== undefined) cleanPatch[k] = patch[k];
+    }
+    if (patch.icloud_app_password !== undefined && patch.icloud_app_password !== '***') {
+      cleanPatch.icloud_app_password = patch.icloud_app_password || null;
+    }
+
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      data.settings = { ...data.settings, ...cleanPatch } as AppSettings;
+      writeLocalDb(data);
+      return this.getSettings();
+    }
+    const { error } = await getSupabase()
+      .from('app_settings')
+      .update(cleanPatch)
+      .eq('id', 1);
+    if (error) throw new Error(error.message);
+    return this.getSettings();
+  },
+
+  async listClients(): Promise<Client[]> {
+    if (!isSupabaseConfigured()) {
+      return [...readLocalDb().clients].sort((a, b) => a.code.localeCompare(b.code));
+    }
+    const { data, error } = await getSupabase()
+      .from('clients')
+      .select('*')
+      .order('code', { ascending: true });
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async getClient(id: string): Promise<Client | null> {
+    if (!isSupabaseConfigured()) {
+      return readLocalDb().clients.find((c) => c.id === id) || null;
+    }
+    const { data } = await getSupabase().from('clients').select('*').eq('id', id).maybeSingle();
+    return data;
+  },
+
+  async upsertClientFromSync(input: {
+    code: string;
+    full_name: string;
+    phone: string;
+  }): Promise<{ client: Client; created: boolean }> {
+    const code = input.code.trim().toUpperCase();
+    const fullName = input.full_name.trim();
+    const phone = normalizePhone(input.phone);
+
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      const idx = data.clients.findIndex((c) => c.code.toUpperCase() === code);
+      const now = new Date().toISOString();
+      if (idx >= 0) {
+        if (!data.clients[idx].pending_contact_push) {
+          data.clients[idx] = {
+            ...data.clients[idx],
+            full_name: fullName || data.clients[idx].full_name,
+            phone: phone || data.clients[idx].phone,
+            updated_at: now,
+          };
+          writeLocalDb(data);
+        }
+        return { client: data.clients[idx], created: false };
+      }
+      const created: Client = {
+        id: crypto.randomUUID(),
+        code,
+        full_name: fullName,
+        phone,
+        notes: '',
+        icloud_href: null,
+        icloud_etag: null,
+        pending_contact_push: false,
+        created_at: now,
+        updated_at: now,
+      };
+      data.clients.push(created);
+      writeLocalDb(data);
+      return { client: created, created: true };
+    }
+
+    const sb = getSupabase();
+    const { data: existing } = await sb
+      .from('clients')
+      .select('*')
+      .ilike('code', code)
+      .maybeSingle();
+
+    if (existing) {
+      if (!existing.pending_contact_push) {
+        const { data: updated, error } = await sb
+          .from('clients')
+          .update({
+            full_name: fullName || existing.full_name,
+            phone: phone || existing.phone,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', existing.id)
+          .select('*')
+          .single();
+        if (error) throw new Error(error.message);
+        return { client: updated, created: false };
+      }
+      return { client: existing, created: false };
+    }
+
+    const { data: created, error } = await sb
+      .from('clients')
+      .insert({
+        code,
+        full_name: fullName,
+        phone,
+        pending_contact_push: false,
+      })
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    return { client: created, created: true };
+  },
+
+  async createClient(input: {
+    code: string;
+    full_name: string;
+    phone: string;
+    notes?: string;
+    pushToContact?: boolean;
+  }): Promise<Client> {
+    const code = input.code.trim().toUpperCase();
+    const fullName = input.full_name.trim();
+    const phone = normalizePhone(input.phone);
+    const notes = (input.notes || '').trim();
+    const push = input.pushToContact ?? true;
+
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      if (data.clients.some((c) => c.code.toUpperCase() === code)) {
+        throw new Error(`${code} kodlu müştəri artıq mövcuddur.`);
+      }
+      const now = new Date().toISOString();
+      const created: Client = {
+        id: crypto.randomUUID(),
+        code,
+        full_name: fullName,
+        phone,
+        notes,
+        icloud_href: null,
+        icloud_etag: null,
+        pending_contact_push: push,
+        created_at: now,
+        updated_at: now,
+      };
+      data.clients.push(created);
+      writeLocalDb(data);
+      return created;
+    }
+
+    const { data, error } = await getSupabase()
+      .from('clients')
+      .insert({
+        code,
+        full_name: fullName,
+        phone,
+        notes,
+        pending_contact_push: push,
+      })
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async updateClient(
+    id: string,
+    patch: { code?: string; full_name?: string; phone?: string; notes?: string }
+  ): Promise<Client> {
+    const updateFields: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    let contactChanged = false;
+    if (patch.code !== undefined) {
+      updateFields.code = patch.code.trim().toUpperCase();
+      contactChanged = true;
+    }
+    if (patch.full_name !== undefined) {
+      updateFields.full_name = patch.full_name.trim();
+      contactChanged = true;
+    }
+    if (patch.phone !== undefined) {
+      updateFields.phone = normalizePhone(patch.phone);
+      contactChanged = true;
+    }
+    if (patch.notes !== undefined) {
+      updateFields.notes = patch.notes.trim();
+    }
+    if (contactChanged) {
+      updateFields.pending_contact_push = true;
+    }
+
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      const idx = data.clients.findIndex((c) => c.id === id);
+      if (idx === -1) throw new Error('Müştəri tapılmadı');
+      data.clients[idx] = { ...data.clients[idx], ...updateFields } as Client;
+      writeLocalDb(data);
+      return data.clients[idx];
+    }
+
+    const { data, error } = await getSupabase()
+      .from('clients')
+      .update(updateFields)
+      .eq('id', id)
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async listZones(): Promise<Zone[]> {
+    if (!isSupabaseConfigured()) {
+      return [...readLocalDb().zones].sort((a, b) => a.sort_order - b.sort_order);
+    }
+    const { data, error } = await getSupabase()
+      .from('zones')
+      .select('*')
+      .order('sort_order', { ascending: true });
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async createZone(input: { name: string; default_price: number }): Promise<Zone> {
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      const maxOrder = data.zones.reduce((m, z) => Math.max(m, z.sort_order), 0);
+      const created: Zone = {
+        id: crypto.randomUUID(),
+        name: input.name.trim(),
+        default_price: Number(input.default_price) || 0,
+        sort_order: maxOrder + 1,
+        is_active: true,
+      };
+      data.zones.push(created);
+      writeLocalDb(data);
+      return created;
+    }
+    const sb = getSupabase();
+    const { data: maxRow } = await sb
+      .from('zones')
+      .select('sort_order')
+      .order('sort_order', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const { data, error } = await sb
+      .from('zones')
+      .insert({
+        name: input.name.trim(),
+        default_price: Number(input.default_price) || 0,
+        sort_order: (maxRow?.sort_order || 0) + 1,
+      })
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async updateZone(
+    id: string,
+    patch: { name?: string; default_price?: number; is_active?: boolean }
+  ): Promise<Zone> {
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      const idx = data.zones.findIndex((z) => z.id === id);
+      if (idx === -1) throw new Error('Nahiyə tapılmadı');
+      data.zones[idx] = { ...data.zones[idx], ...patch };
+      writeLocalDb(data);
+      return data.zones[idx];
+    }
+    const { data, error } = await getSupabase()
+      .from('zones')
+      .update(patch)
+      .eq('id', id)
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async deleteZone(id: string): Promise<void> {
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      data.zones = data.zones.filter((z) => z.id !== id);
+      writeLocalDb(data);
+      return;
+    }
+    const { error } = await getSupabase().from('zones').delete().eq('id', id);
+    if (error) throw new Error(error.message);
+  },
+
+  async listSessions(): Promise<Session[]> {
+    if (!isSupabaseConfigured()) {
+      return [...readLocalDb().sessions].sort(
+        (a, b) => new Date(b.scheduled_at).getTime() - new Date(a.scheduled_at).getTime()
+      );
+    }
+    const { data, error } = await getSupabase()
+      .from('sessions')
+      .select('*')
+      .order('scheduled_at', { ascending: false });
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async getSession(id: string): Promise<Session | null> {
+    if (!isSupabaseConfigured()) {
+      return readLocalDb().sessions.find((s) => s.id === id) || null;
+    }
+    const { data } = await getSupabase().from('sessions').select('*').eq('id', id).maybeSingle();
+    return data;
+  },
+
+  async createSession(input: {
+    client_id: string;
+    session_type: SessionType;
+    status: SessionStatus;
+    scheduled_at: string;
+    duration_minutes?: number;
+    zones: SessionZoneItem[];
+    total_price: number;
+    parent_session_id?: string | null;
+    notes?: string;
+  }): Promise<Session> {
+    const client = await this.getClient(input.client_id);
+    if (!client) throw new Error('Müştəri tapılmadı');
+    const settings = await this.getSettings();
+
+    const correctionDeadline =
+      input.session_type === 'main' ? addDaysIso(input.scheduled_at, 14) : null;
+
+    let created: Session;
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      const now = new Date().toISOString();
+      created = {
+        id: crypto.randomUUID(),
+        client_id: input.client_id,
+        session_type: input.session_type,
+        status: input.status,
+        scheduled_at: input.scheduled_at,
+        duration_minutes: input.duration_minutes || (input.session_type === 'correction' ? 20 : 45),
+        zones: input.zones,
+        total_price: Number(input.total_price),
+        correction_deadline: correctionDeadline,
+        parent_session_id: input.parent_session_id || null,
+        notes: (input.notes || '').trim(),
+        created_at: now,
+        updated_at: now,
+      };
+      data.sessions.push(created);
+
+      // Əsas seansdırsa, 10-cu və 13-cü gün xatırlatmalarını planla
+      if (created.session_type === 'main' && created.status !== 'cancelled') {
+        const hour = settings.reminder_send_hour ?? 10;
+        data.whatsapp_jobs.push(
+          {
+            id: crypto.randomUUID(),
+            client_id: client.id,
+            session_id: created.id,
+            kind: 'reminder_day10',
+            phone: client.phone,
+            message_text: renderMessageTemplate(settings.day10_template, client),
+            scheduled_for: addDaysIso(created.scheduled_at, 10, hour),
+            status: 'pending',
+            error_message: null,
+            sent_at: null,
+            created_at: now,
+          },
+          {
+            id: crypto.randomUUID(),
+            client_id: client.id,
+            session_id: created.id,
+            kind: 'reminder_day13',
+            phone: client.phone,
+            message_text: renderMessageTemplate(settings.day13_template, client),
+            scheduled_for: addDaysIso(created.scheduled_at, 13, hour),
+            status: 'pending',
+            error_message: null,
+            sent_at: null,
+            created_at: now,
+          }
+        );
+      }
+
+      // Korreksiya təyin olunubsa, gözləyən xatırlatmaları ləğv et
+      if (created.session_type === 'correction' && created.status !== 'cancelled') {
+        data.whatsapp_jobs = data.whatsapp_jobs.map((j) =>
+          j.client_id === client.id &&
+          (j.kind === 'reminder_day10' || j.kind === 'reminder_day13') &&
+          j.status === 'pending'
+            ? { ...j, status: 'cancelled' }
+            : j
+        );
+      }
+
+      writeLocalDb(data);
+      return created;
+    }
+
+    const sb = getSupabase();
+    const { data, error } = await sb
+      .from('sessions')
+      .insert({
+        client_id: input.client_id,
+        session_type: input.session_type,
+        status: input.status,
+        scheduled_at: input.scheduled_at,
+        duration_minutes: input.duration_minutes || (input.session_type === 'correction' ? 20 : 45),
+        zones: input.zones,
+        total_price: Number(input.total_price),
+        correction_deadline: correctionDeadline,
+        parent_session_id: input.parent_session_id || null,
+        notes: (input.notes || '').trim(),
+      })
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    created = data;
+
+    if (created.session_type === 'main' && created.status !== 'cancelled') {
+      const hour = settings.reminder_send_hour ?? 10;
+      await sb.from('whatsapp_jobs').insert([
+        {
+          client_id: client.id,
+          session_id: created.id,
+          kind: 'reminder_day10',
+          phone: client.phone,
+          message_text: renderMessageTemplate(settings.day10_template, client),
+          scheduled_for: addDaysIso(created.scheduled_at, 10, hour),
+          status: 'pending',
+        },
+        {
+          client_id: client.id,
+          session_id: created.id,
+          kind: 'reminder_day13',
+          phone: client.phone,
+          message_text: renderMessageTemplate(settings.day13_template, client),
+          scheduled_for: addDaysIso(created.scheduled_at, 13, hour),
+          status: 'pending',
+        },
+      ]);
+    }
+
+    if (created.session_type === 'correction' && created.status !== 'cancelled') {
+      await sb
+        .from('whatsapp_jobs')
+        .update({ status: 'cancelled' })
+        .eq('client_id', client.id)
+        .in('kind', ['reminder_day10', 'reminder_day13'])
+        .eq('status', 'pending');
+    }
+
+    return created;
+  },
+
+  async updateSession(
+    id: string,
+    patch: Partial<{
+      status: SessionStatus;
+      scheduled_at: string;
+      duration_minutes: number;
+      zones: SessionZoneItem[];
+      total_price: number;
+      notes: string;
+    }>
+  ): Promise<Session> {
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      const idx = data.sessions.findIndex((s) => s.id === id);
+      if (idx === -1) throw new Error('Seans tapılmadı');
+      const existing = data.sessions[idx];
+      const nextScheduled = patch.scheduled_at ?? existing.scheduled_at;
+      const correction_deadline =
+        existing.session_type === 'main' ? addDaysIso(nextScheduled, 14) : existing.correction_deadline;
+
+      data.sessions[idx] = {
+        ...existing,
+        ...patch,
+        correction_deadline,
+        updated_at: new Date().toISOString(),
+      };
+      if (patch.status === 'cancelled') {
+        data.whatsapp_jobs = data.whatsapp_jobs.map((j) =>
+          j.session_id === id && j.status === 'pending' ? { ...j, status: 'cancelled' } : j
+        );
+      }
+      writeLocalDb(data);
+      return data.sessions[idx];
+    }
+
+    const sb = getSupabase();
+    const existing = await this.getSession(id);
+    if (!existing) throw new Error('Seans tapılmadı');
+
+    const updatePayload: Record<string, unknown> = {
+      ...patch,
+      updated_at: new Date().toISOString(),
+    };
+    if (patch.scheduled_at && existing.session_type === 'main') {
+      updatePayload.correction_deadline = addDaysIso(patch.scheduled_at, 14);
+    }
+
+    const { data, error } = await sb
+      .from('sessions')
+      .update(updatePayload)
+      .eq('id', id)
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+
+    if (patch.status === 'cancelled') {
+      await sb
+        .from('whatsapp_jobs')
+        .update({ status: 'cancelled' })
+        .eq('session_id', id)
+        .eq('status', 'pending');
+    }
+    return data;
+  },
+
+  async listWhatsappJobs(): Promise<WhatsappJob[]> {
+    if (!isSupabaseConfigured()) {
+      return [...readLocalDb().whatsapp_jobs].sort(
+        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      );
+    }
+    const { data, error } = await getSupabase()
+      .from('whatsapp_jobs')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(200);
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async createWhatsappJobs(
+    jobs: {
+      client_id: string | null;
+      session_id?: string | null;
+      kind: WhatsappJobKind;
+      phone: string;
+      message_text: string;
+      status: WhatsappJobStatus;
+      scheduled_for?: string;
+    }[]
+  ): Promise<WhatsappJob[]> {
+    const now = new Date().toISOString();
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      const created: WhatsappJob[] = jobs.map((j) => ({
+        id: crypto.randomUUID(),
+        client_id: j.client_id,
+        session_id: j.session_id ?? null,
+        kind: j.kind,
+        phone: j.phone,
+        message_text: j.message_text,
+        scheduled_for: j.scheduled_for || now,
+        status: j.status,
+        error_message: null,
+        sent_at: null,
+        created_at: now,
+      }));
+      data.whatsapp_jobs.push(...created);
+      writeLocalDb(data);
+      return created;
+    }
+    const { data, error } = await getSupabase()
+      .from('whatsapp_jobs')
+      .insert(
+        jobs.map((j) => ({
+          client_id: j.client_id,
+          session_id: j.session_id ?? null,
+          kind: j.kind,
+          phone: j.phone,
+          message_text: j.message_text,
+          scheduled_for: j.scheduled_for || now,
+          status: j.status,
+        }))
+      )
+      .select('*');
+    if (error) throw new Error(error.message);
+    return data || [];
+  },
+
+  async updateWhatsappJob(
+    id: string,
+    patch: Partial<{ status: WhatsappJobStatus; scheduled_for: string; sent_at: string | null }>
+  ): Promise<WhatsappJob> {
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      const idx = data.whatsapp_jobs.findIndex((j) => j.id === id);
+      if (idx === -1) throw new Error('Job tapılmadı');
+      data.whatsapp_jobs[idx] = { ...data.whatsapp_jobs[idx], ...patch };
+      writeLocalDb(data);
+      return data.whatsapp_jobs[idx];
+    }
+    const { data, error } = await getSupabase()
+      .from('whatsapp_jobs')
+      .update(patch)
+      .eq('id', id)
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  },
+
+  async cancelAllQueuedBroadcasts(): Promise<void> {
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      data.whatsapp_jobs = data.whatsapp_jobs.map((j) =>
+        j.kind === 'broadcast' && (j.status === 'queued' || j.status === 'pending')
+          ? { ...j, status: 'cancelled' }
+          : j
+      );
+      writeLocalDb(data);
+      return;
+    }
+    await getSupabase()
+      .from('whatsapp_jobs')
+      .update({ status: 'cancelled' })
+      .eq('kind', 'broadcast')
+      .in('status', ['queued', 'pending']);
+  },
+};

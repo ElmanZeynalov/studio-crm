@@ -1,0 +1,103 @@
+import { Client, Session } from './types';
+
+function formatIcsDateUtc(iso: string): string {
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    d.getUTCFullYear().toString() +
+    pad(d.getUTCMonth() + 1) +
+    pad(d.getUTCDate()) +
+    'T' +
+    pad(d.getUTCHours()) +
+    pad(d.getUTCMinutes()) +
+    pad(d.getUTCSeconds()) +
+    'Z'
+  );
+}
+
+function escapeIcsText(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/\r?\n/g, '\\n')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,');
+}
+
+function buildVevent(session: Session, client: Client | undefined, salonName: string): string {
+  const start = new Date(session.scheduled_at);
+  const end = new Date(start.getTime() + (session.duration_minutes || 45) * 60 * 1000);
+  const clientLabel = client
+    ? `${client.code}${client.full_name ? ` ${client.full_name}` : ''}`
+    : 'Müştəri';
+  const typeLabel = session.session_type === 'correction' ? 'Korreksiya' : 'Lazer Seans';
+  const summary = `${typeLabel}: ${clientLabel}`;
+  const zonesList = session.zones.map((z) => z.name).join(', ');
+  const descLines = [
+    `Müştəri: ${clientLabel}`,
+    client?.phone ? `Telefon: ${client.phone}` : '',
+    zonesList ? `Nahiyələr: ${zonesList}` : '',
+    `Qiymət: ${Number(session.total_price).toFixed(0)} AZN`,
+    session.notes ? `Qeyd: ${session.notes}` : '',
+    `Salon: ${salonName}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return [
+    'BEGIN:VEVENT',
+    `UID:session-${session.id}@lazerstudio`,
+    `DTSTAMP:${formatIcsDateUtc(session.updated_at || session.created_at)}`,
+    `DTSTART:${formatIcsDateUtc(start.toISOString())}`,
+    `DTEND:${formatIcsDateUtc(end.toISOString())}`,
+    `SUMMARY:${escapeIcsText(summary)}`,
+    `DESCRIPTION:${escapeIcsText(descLines)}`,
+    `STATUS:${session.status === 'cancelled' ? 'CANCELLED' : 'CONFIRMED'}`,
+    'BEGIN:VALARM',
+    'TRIGGER:-PT30M',
+    'ACTION:DISPLAY',
+    `DESCRIPTION:${escapeIcsText(summary)}`,
+    'END:VALARM',
+    'END:VEVENT',
+  ].join('\r\n');
+}
+
+export function buildIcsFeed(
+  sessions: Session[],
+  clientsById: Map<string, Client>,
+  salonName: string
+): string {
+  const activeEvents = sessions
+    .filter((s) => s.status !== 'cancelled')
+    .map((s) => buildVevent(s, clientsById.get(s.client_id), salonName));
+
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Lazer Studio CRM//AZ//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    `X-WR-CALNAME:${escapeIcsText(salonName)}`,
+    'X-WR-TIMEZONE:Asia/Baku',
+    'REFRESH-INTERVAL;VALUE=DURATION:PT15M',
+    'X-PUBLISHED-TTL:PT15M',
+    ...activeEvents,
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+}
+
+export function buildSingleSessionIcs(
+  session: Session,
+  client: Client | undefined,
+  salonName: string
+): string {
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Lazer Studio CRM//AZ//EN',
+    'CALSCALE:GREGORIAN',
+    buildVevent(session, client, salonName),
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+}

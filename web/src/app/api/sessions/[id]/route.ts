@@ -1,0 +1,30 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { isAuthenticated } from '@/lib/auth';
+import { db } from '@/lib/db';
+
+export async function PATCH(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  if (!(await isAuthenticated())) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  try {
+    const { id } = await context.params;
+    const body = await req.json();
+    const session = await db.updateSession(id, {
+      status: body.status,
+      scheduled_at: body.scheduled_at,
+      duration_minutes: body.duration_minutes,
+      zones: body.zones,
+      total_price: body.total_price !== undefined ? Number(body.total_price) : undefined,
+      notes: body.notes,
+    });
+    return NextResponse.json({ session });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Yeniləmə xətası' },
+      { status: 400 }
+    );
+  }
+}

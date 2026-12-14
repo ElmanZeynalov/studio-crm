@@ -1,0 +1,9 @@
+services:
+  gateway:
+    build: .
+    container_name: lazer-gateway
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "4000:4000"
