@@ -1,14 +1,37 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { CalendarPlus, Check, RotateCcw, Search } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bell,
+  CalendarPlus,
+  Check,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
-import { Client, Session, SessionStatus, SessionType, SessionZoneItem, Zone } from '@/lib/types';
+import {
+  findSessionConflicts,
+  formatLaserParams,
+  getClientMainSessionCount,
+  getLastLaserParamsForClient,
+} from '@/lib/sessionHelpers';
+import {
+  Client,
+  LaserParams,
+  Session,
+  SessionStatus,
+  SessionType,
+  SessionZoneItem,
+  Zone,
+} from '@/lib/types';
 
 interface SessionSheetProps {
   open: boolean;
   onClose: () => void;
   clients: Client[];
+  sessions: Session[];
   zones: Zone[];
   initialClientId?: string | null;
   initialType?: SessionType;
@@ -33,6 +56,7 @@ function getDefaultLocalDatetime(initialDateStr?: string | null): string {
 function SessionForm({
   onClose,
   clients,
+  sessions,
   zones,
   initialClientId,
   initialType = 'main',
@@ -40,6 +64,10 @@ function SessionForm({
   initialDateStr,
   onSaved,
 }: Omit<SessionSheetProps, 'open'>) {
+  const initialLastParams = initialClientId
+    ? getLastLaserParamsForClient(sessions, initialClientId)
+    : null;
+
   const [clientId, setClientId] = useState(initialClientId || '');
   const [clientSearch, setClientSearch] = useState('');
   const [sessionType, setSessionType] = useState<SessionType>(initialType);
@@ -53,10 +81,22 @@ function SessionForm({
   const [selectedZoneIds, setSelectedZoneIds] = useState<string[]>([]);
   const [customPrice, setCustomPrice] = useState<string>('0');
   const [priceManuallyEdited, setPriceManuallyEdited] = useState(false);
+
+  // Lazer parametrləri
+  const [laserParams, setLaserParams] = useState<LaserParams>(
+    initialLastParams ? { ...initialLastParams } : {}
+  );
+  const [showParams, setShowParams] = useState<boolean>(Boolean(initialLastParams));
+
+  // Xatırlatma seçimləri (istifadəçi özü təyin edir)
+  const [enableCorrectionReminders, setEnableCorrectionReminders] = useState<boolean>(true);
+  const [enablePreSessionReminder, setEnablePreSessionReminder] = useState<boolean>(false);
+
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const clientsById = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
   const activeZones = useMemo(() => zones.filter((z) => z.is_active), [zones]);
 
   const selectedZoneItems: SessionZoneItem[] = useMemo(() => {
@@ -95,6 +135,38 @@ function SessionForm({
     [clients, clientId]
   );
 
+  const nextMainSessionNumber = useMemo(() => {
+    if (!clientId) return null;
+    return getClientMainSessionCount(sessions, clientId) + 1;
+  }, [sessions, clientId]);
+
+  const previousClientParams = useMemo(() => {
+    if (!clientId) return null;
+    return getLastLaserParamsForClient(sessions, clientId);
+  }, [sessions, clientId]);
+
+  // Saat toqquşması (Double-Booking) yoxlaması
+  const conflicts = useMemo(() => {
+    if (!scheduledLocal || status === 'cancelled') return [];
+    const parsed = new Date(scheduledLocal);
+    if (Number.isNaN(parsed.getTime())) return [];
+    return findSessionConflicts(
+      sessions,
+      clientsById,
+      parsed.toISOString(),
+      durationMinutes
+    );
+  }, [sessions, clientsById, scheduledLocal, durationMinutes, status]);
+
+  const handleSelectClient = (id: string) => {
+    setClientId(id);
+    const prev = getLastLaserParamsForClient(sessions, id);
+    if (prev) {
+      setLaserParams({ ...prev });
+      setShowParams(true);
+    }
+  };
+
   const toggleZone = (id: string) => {
     setSelectedZoneIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
@@ -127,6 +199,11 @@ function SessionForm({
           zones: selectedZoneItems,
           total_price: Number(displayedPrice || 0),
           parent_session_id: sessionType === 'correction' ? parentSessionId : null,
+          laser_params: laserParams,
+          enable_correction_reminders:
+            sessionType === 'main' ? enableCorrectionReminders : false,
+          enable_pre_session_reminder:
+            status === 'scheduled' ? enablePreSessionReminder : false,
           notes,
         }),
       });
@@ -154,10 +231,19 @@ function SessionForm({
           {selectedClient ? (
             <div className="flex items-center justify-between p-3 rounded-2xl bg-white border border-[#1E2925]">
               <div>
-                <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-md bg-[#E9EFEA] text-[#1E2925] mr-2">
-                  {selectedClient.code}
-                </span>
-                <span className="font-semibold text-sm">{selectedClient.full_name || 'Adsız'}</span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-md bg-[#E9EFEA] text-[#1E2925]">
+                    {selectedClient.code}
+                  </span>
+                  <span className="font-semibold text-sm">
+                    {selectedClient.full_name || 'Adsız'}
+                  </span>
+                  {nextMainSessionNumber && sessionType === 'main' && (
+                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#FBF4EB] text-[#8E6234]">
+                      Seans #{nextMainSessionNumber}
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-[#646E68] mt-0.5">{selectedClient.phone}</p>
               </div>
               <button
@@ -188,7 +274,7 @@ function SessionForm({
                     <button
                       key={c.id}
                       type="button"
-                      onClick={() => setClientId(c.id)}
+                      onClick={() => handleSelectClient(c.id)}
                       className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-[#FAF8F5] active:bg-[#F3EFE9]"
                     >
                       <div className="min-w-0">
@@ -209,6 +295,21 @@ function SessionForm({
         </div>
       )}
 
+      {/* Seans Sayğacı məlumatı (Müştəri əvvəldən seçilibsə) */}
+      {initialClientId && nextMainSessionNumber && (
+        <div className="flex items-center justify-between px-3.5 py-2 rounded-2xl bg-[#E9EFEA]/70 text-xs text-[#1E2925]">
+          <span>
+            {sessionType === 'main'
+              ? `Bu müştərinin ${nextMainSessionNumber}-cü əsas seansı olacaq`
+              : '14 günlük pulsuz korreksiya seansı'}
+          </span>
+          <span className="font-mono font-bold">
+            {sessionType === 'main' ? `#${nextMainSessionNumber}` : 'Korreksiya'}
+          </span>
+        </div>
+      )}
+
+      {/* Seans növü */}
       <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#F3EFE9]">
         <button
           type="button"
@@ -238,6 +339,7 @@ function SessionForm({
         </button>
       </div>
 
+      {/* Nahiyələr */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <label className="text-[13px] font-semibold text-[#17201C]">
@@ -274,6 +376,7 @@ function SessionForm({
         </div>
       </div>
 
+      {/* Qiymət & Müddət */}
       <div className="grid grid-cols-2 gap-3">
         <div>
           <div className="flex items-center justify-between mb-1">
@@ -321,6 +424,7 @@ function SessionForm({
         </div>
       </div>
 
+      {/* Tarix, Saat və Status */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
           <label className="block text-[13px] font-semibold text-[#17201C] mb-1">
@@ -331,7 +435,11 @@ function SessionForm({
             required
             value={scheduledLocal}
             onChange={(e) => setScheduledLocal(e.target.value)}
-            className="w-full px-3.5 py-2.5 rounded-2xl bg-white border border-[#E8E2D9] text-sm font-medium focus:outline-none focus:border-[#1E2925]"
+            className={`w-full px-3.5 py-2.5 rounded-2xl bg-white border text-sm font-medium focus:outline-none ${
+              conflicts.length > 0
+                ? 'border-rose-400 focus:border-rose-500'
+                : 'border-[#E8E2D9] focus:border-[#1E2925]'
+            }`}
           />
         </div>
 
@@ -348,6 +456,178 @@ function SessionForm({
         </div>
       </div>
 
+      {/* Double-Booking Xəbərdarlığı */}
+      {conflicts.length > 0 && (
+        <div
+          role="alert"
+          className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 space-y-1.5 text-rose-800"
+        >
+          <p className="text-xs font-bold flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+            Saat Toqquşması! Bu vaxtda artıq seans var:
+          </p>
+          {conflicts.map((c) => (
+            <p key={c.session.id} className="text-xs font-medium pl-5">
+              • <span className="font-mono font-bold">{c.startTimeLabel}–{c.endTimeLabel}</span>:{' '}
+              {c.client?.code} {c.client?.full_name || 'Müştəri'}
+            </p>
+          ))}
+        </div>
+      )}
+
+      {/* Lazer Parametrləri */}
+      <div className="rounded-2xl bg-white border border-[#E8E2D9] overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowParams((v) => !v)}
+          className="w-full px-3.5 py-3 flex items-center justify-between text-xs font-semibold text-[#17201C]"
+        >
+          <span className="flex items-center gap-1.5">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#B88655]" />
+            Lazer Parametrləri (J / Hz / ms / Dəri tipi)
+          </span>
+          <span className="text-[11px] text-[#646E68]">
+            {formatLaserParams(laserParams).join(' · ') || (showParams ? 'Gizlə' : 'Əlavə et')}
+          </span>
+        </button>
+
+        {showParams && (
+          <div className="px-3.5 pb-3.5 pt-1 border-t border-[#F3EFE9] space-y-2.5">
+            {previousClientParams && (
+              <div className="flex items-center justify-between text-[11px] bg-[#FAF8F5] px-2.5 py-1.5 rounded-xl">
+                <span className="text-[#646E68]">
+                  Ötən seans: <strong>{formatLaserParams(previousClientParams).join(' · ')}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLaserParams({ ...previousClientParams })}
+                  className="font-semibold text-[#B88655] min-block-size-0"
+                >
+                  Tətbiq et
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-4 gap-2">
+              <div>
+                <label className="block text-[10px] font-semibold text-[#646E68] mb-1">
+                  Güc (J)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={laserParams.power_j || ''}
+                  onChange={(e) =>
+                    setLaserParams((p) => ({ ...p, power_j: e.target.value }))
+                  }
+                  placeholder="14"
+                  className="w-full px-2.5 py-2 rounded-xl border border-[#E8E2D9] font-mono text-xs min-block-size-0"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-semibold text-[#646E68] mb-1">
+                  Tezlik (Hz)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={laserParams.frequency_hz || ''}
+                  onChange={(e) =>
+                    setLaserParams((p) => ({ ...p, frequency_hz: e.target.value }))
+                  }
+                  placeholder="10"
+                  className="w-full px-2.5 py-2 rounded-xl border border-[#E8E2D9] font-mono text-xs min-block-size-0"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-semibold text-[#646E68] mb-1">
+                  Nəbz (ms)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={laserParams.pulse_ms || ''}
+                  onChange={(e) =>
+                    setLaserParams((p) => ({ ...p, pulse_ms: e.target.value }))
+                  }
+                  placeholder="30"
+                  className="w-full px-2.5 py-2 rounded-xl border border-[#E8E2D9] font-mono text-xs min-block-size-0"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-semibold text-[#646E68] mb-1">
+                  Dəri tipi
+                </label>
+                <select
+                  value={laserParams.skin_type || ''}
+                  onChange={(e) =>
+                    setLaserParams((p) => ({ ...p, skin_type: e.target.value }))
+                  }
+                  className="w-full px-2 py-2 rounded-xl border border-[#E8E2D9] text-xs bg-white min-block-size-0"
+                >
+                  <option value="">—</option>
+                  <option value="I">I</option>
+                  <option value="II">II</option>
+                  <option value="III">III</option>
+                  <option value="IV">IV</option>
+                  <option value="V">V</option>
+                  <option value="VI">VI</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Xatırlatma Seçimləri (İstifadəçinin öz seçimi) */}
+      <div className="p-3.5 rounded-2xl bg-white border border-[#E8E2D9] space-y-2.5">
+        <p className="text-xs font-bold text-[#17201C] flex items-center gap-1.5">
+          <Bell className="w-3.5 h-3.5 text-[#B88655]" />
+          WhatsApp Xatırlatma Seçimi
+        </p>
+
+        {sessionType === 'main' && (
+          <label className="flex items-center justify-between gap-3 cursor-pointer py-1">
+            <div>
+              <span className="text-xs font-medium text-[#17201C] block">
+                10 və 13-cü gün korreksiya xatırlatması
+              </span>
+              <span className="text-[11px] text-[#646E68]">
+                {enableCorrectionReminders
+                  ? 'Bu seans üçün xatırlatma aktivdir'
+                  : 'Bu seans üçün xatırlatma göndərilməyəcək'}
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={enableCorrectionReminders}
+              onChange={(e) => setEnableCorrectionReminders(e.target.checked)}
+              className="w-5 h-5 accent-[#1E2925]"
+            />
+          </label>
+        )}
+
+        {status === 'scheduled' && (
+          <label className="flex items-center justify-between gap-3 cursor-pointer py-1 border-t border-[#F3EFE9] pt-2">
+            <div>
+              <span className="text-xs font-medium text-[#17201C] block">
+                Seansdan 1 gün əvvəl xatırlatma
+              </span>
+              <span className="text-[11px] text-[#646E68]">
+                Müştəriyə sabahkı seans saatını xatırlat
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={enablePreSessionReminder}
+              onChange={(e) => setEnablePreSessionReminder(e.target.checked)}
+              className="w-5 h-5 accent-[#1E2925]"
+            />
+          </label>
+        )}
+      </div>
+
+      {/* Qeyd */}
       <div>
         <label className="block text-[13px] font-semibold text-[#17201C] mb-1">
           Qeyd (istəyə bağlı)
@@ -356,17 +636,10 @@ function SessionForm({
           type="text"
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
-          placeholder="Məs: Güc 14J, endirim edildi..."
+          placeholder="Məs: Endirim edildi, soyutma güclü..."
           className="w-full px-3.5 py-2.5 rounded-2xl bg-white border border-[#E8E2D9] text-sm focus:outline-none focus:border-[#1E2925]"
         />
       </div>
-
-      {sessionType === 'main' && (
-        <p className="text-xs text-[#646E68] bg-[#E9EFEA]/70 px-3.5 py-2.5 rounded-2xl">
-          Əsas seans yaradıldıqda <strong>14 günlük korreksiya müddəti</strong> və avtomatik{' '}
-          <strong>10-cu / 13-cü gün</strong> xatırlatmaları aktivləşir.
-        </p>
-      )}
 
       {error && <p className="text-sm text-rose-600 font-medium">{error}</p>}
 
@@ -376,7 +649,11 @@ function SessionForm({
         className="w-full py-3.5 rounded-2xl bg-[#1E2925] text-white font-semibold text-[15px] flex items-center justify-center gap-2 disabled:opacity-50 active:scale-[0.98] transition"
       >
         <CalendarPlus className="w-4 h-4 text-[#E8C7A1]" />
-        {saving ? 'Yadda saxlanılır...' : 'Seansı Yadda Saxla'}
+        {saving
+          ? 'Yadda saxlanılır...'
+          : conflicts.length > 0
+          ? 'Toqquşmaya baxmayaraq Saxla'
+          : 'Seansı Yadda Saxla'}
       </button>
     </form>
   );
@@ -399,6 +676,7 @@ export function SessionSheet(props: SessionSheetProps) {
         <SessionForm
           key={`${props.initialClientId || ''}-${props.initialType || 'main'}-${props.initialDateStr || ''}`}
           clients={props.clients}
+          sessions={props.sessions}
           zones={props.zones}
           initialClientId={props.initialClientId}
           initialType={props.initialType}

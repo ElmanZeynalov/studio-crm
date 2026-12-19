@@ -14,6 +14,7 @@ import {
 import { CorrectionBadge } from './CorrectionBadge';
 import { computeCorrectionStatus } from '@/lib/correction';
 import { formatWhatsappUrl } from '@/lib/contactParser';
+import { formatLaserParams, getMainSessionNumbersMap } from '@/lib/sessionHelpers';
 import { AppSettings, Client, Session, WhatsappJob } from '@/lib/types';
 
 interface TodayViewProps {
@@ -59,6 +60,7 @@ export function TodayView({
 }: TodayViewProps) {
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const clientsById = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
+  const sessionNumbers = useMemo(() => getMainSessionNumbersMap(sessions), [sessions]);
   const now = useMemo(() => new Date(), []);
 
   const todaySessions = useMemo(() => {
@@ -75,11 +77,11 @@ export function TodayView({
     [todaySessions]
   );
 
-  // 10-cu və 13-cü gün xatırlatmaları (hələ göndərilməyən & korreksiya edilməmiş)
+  // 10-cu, 13-cü gün və seansdan 1 gün əvvəl xatırlatmaları (yalnız xatırlatması aktiv olan seanslar)
   const dueReminders = useMemo(() => {
     const list: {
       client: Client;
-      dayLabel: '10-cu gün' | '13-cü gün';
+      dayLabel: '10-cu gün' | '13-cü gün' | 'Seans öncəsi';
       job: WhatsappJob | null;
       messageText: string;
       daysLeft: number;
@@ -88,38 +90,56 @@ export function TodayView({
     for (const client of clients) {
       const clientSessions = sessions.filter((s) => s.client_id === client.id);
       const summary = computeCorrectionStatus(clientSessions, now);
-      if (summary.state !== 'day10' && summary.state !== 'day13') continue;
+      if (
+        (summary.state === 'day10' || summary.state === 'day13') &&
+        summary.mainSession?.enable_correction_reminders !== false
+      ) {
+        const kind = summary.state === 'day10' ? 'reminder_day10' : 'reminder_day13';
+        const matchingJob =
+          jobs.find(
+            (j) =>
+              j.client_id === client.id &&
+              j.kind === kind &&
+              j.session_id === summary.mainSession?.id
+          ) || null;
 
-      const kind = summary.state === 'day10' ? 'reminder_day10' : 'reminder_day13';
-      const matchingJob =
-        jobs.find(
-          (j) =>
-            j.client_id === client.id &&
-            j.kind === kind &&
-            j.session_id === summary.mainSession?.id
-        ) || null;
+        if (!matchingJob || (matchingJob.status !== 'sent' && matchingJob.status !== 'cancelled')) {
+          const template =
+            summary.state === 'day10' ? settings.day10_template : settings.day13_template;
+          const displayName = client.full_name?.trim() || client.code;
+          const messageText =
+            matchingJob?.message_text ||
+            template.replace(/\{\{ad\}\}/gi, displayName).replace(/\{\{kod\}\}/gi, client.code);
 
-      if (matchingJob && (matchingJob.status === 'sent' || matchingJob.status === 'cancelled')) {
-        continue;
+          list.push({
+            client,
+            dayLabel: summary.state === 'day10' ? '10-cu gün' : '13-cü gün',
+            job: matchingJob,
+            messageText,
+            daysLeft: summary.daysLeft,
+          });
+        }
       }
+    }
 
-      const template =
-        summary.state === 'day10' ? settings.day10_template : settings.day13_template;
-      const displayName = client.full_name?.trim() || client.code;
-      const messageText =
-        matchingJob?.message_text ||
-        template.replace(/\{\{ad\}\}/gi, displayName).replace(/\{\{kod\}\}/gi, client.code);
-
+    // Seansdan 1 gün əvvəl xatırlatma işləri
+    for (const job of jobs) {
+      if (job.kind !== 'reminder_pre_session') continue;
+      if (job.status === 'sent' || job.status === 'cancelled') continue;
+      if (new Date(job.scheduled_for).getTime() > now.getTime()) continue;
+      const client = job.client_id ? clientsById.get(job.client_id) : undefined;
+      if (!client) continue;
       list.push({
         client,
-        dayLabel: summary.state === 'day10' ? '10-cu gün' : '13-cü gün',
-        job: matchingJob,
-        messageText,
-        daysLeft: summary.daysLeft,
+        dayLabel: 'Seans öncəsi',
+        job,
+        messageText: job.message_text,
+        daysLeft: 0,
       });
     }
+
     return list;
-  }, [clients, sessions, jobs, settings, now]);
+  }, [clients, clientsById, sessions, jobs, settings, now]);
 
   const handleCompleteSession = async (sessionId: string) => {
     const res = await fetch(`/api/sessions/${sessionId}`, {
@@ -310,6 +330,8 @@ export function TodayView({
               const client = clientsById.get(session.client_id);
               const clientSessions = sessions.filter((s) => s.client_id === session.client_id);
               const correction = computeCorrectionStatus(clientSessions, now);
+              const seqNum = sessionNumbers.get(session.id);
+              const paramTags = formatLaserParams(session.laser_params);
 
               return (
                 <div
@@ -332,6 +354,11 @@ export function TodayView({
                         <span className="font-semibold text-sm text-[#17201C] truncate">
                           {client?.full_name || 'Müştəri'}
                         </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#E9EFEA] text-[#1E2925]">
+                          {session.session_type === 'correction'
+                            ? 'Korreksiya'
+                            : `Seans #${seqNum || '—'}`}
+                        </span>
                       </div>
 
                       <div className="flex flex-wrap gap-1.5 mt-2">
@@ -344,6 +371,11 @@ export function TodayView({
                           </span>
                         ))}
                       </div>
+                      {paramTags.length > 0 && (
+                        <p className="text-[10px] font-mono text-[#646E68] mt-1.5">
+                          {paramTags.join(' · ')}
+                        </p>
+                      )}
                     </button>
 
                     <div className="text-right shrink-0">

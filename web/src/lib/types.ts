@@ -1,6 +1,11 @@
 export type SessionType = 'main' | 'correction';
 export type SessionStatus = 'scheduled' | 'completed' | 'cancelled';
-export type WhatsappJobKind = 'reminder_day10' | 'reminder_day13' | 'broadcast' | 'manual';
+export type WhatsappJobKind =
+  | 'reminder_day10'
+  | 'reminder_day13'
+  | 'reminder_pre_session'
+  | 'broadcast'
+  | 'manual';
 export type WhatsappJobStatus = 'pending' | 'queued' | 'sent' | 'failed' | 'cancelled';
 
 export interface Client {
@@ -30,6 +35,13 @@ export interface SessionZoneItem {
   price: number;
 }
 
+export interface LaserParams {
+  power_j?: string;
+  frequency_hz?: string;
+  pulse_ms?: string;
+  skin_type?: string;
+}
+
 export interface Session {
   id: string;
   client_id: string;
@@ -41,6 +53,9 @@ export interface Session {
   total_price: number;
   correction_deadline: string | null;
   parent_session_id: string | null;
+  laser_params?: LaserParams;
+  enable_correction_reminders?: boolean;
+  enable_pre_session_reminder?: boolean;
   notes: string;
   created_at: string;
   updated_at: string;
@@ -67,6 +82,7 @@ export interface AppSettings {
   shortcut_token: string;
   day10_template: string;
   day13_template: string;
+  pre_session_template?: string;
   auto_send_reminders: boolean;
   reminder_send_hour: number;
   icloud_apple_id: string | null;

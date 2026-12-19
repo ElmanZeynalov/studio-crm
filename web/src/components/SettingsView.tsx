@@ -34,6 +34,10 @@ export function SettingsView({
   const [salonName, setSalonName] = useState(settings.salon_name);
   const [day10Tpl, setDay10Tpl] = useState(settings.day10_template);
   const [day13Tpl, setDay13Tpl] = useState(settings.day13_template);
+  const [preSessionTpl, setPreSessionTpl] = useState(
+    settings.pre_session_template ||
+      'Salam, {{ad}}! Sabah saat {{saat}}-da lazer epilyasiya seansınız var. Sizi gözləyirik.'
+  );
   const [autoSend, setAutoSend] = useState(settings.auto_send_reminders);
   const [sendHour, setSendHour] = useState(settings.reminder_send_hour);
   const [appleId, setAppleId] = useState(settings.icloud_apple_id || '');
@@ -72,6 +76,7 @@ export function SettingsView({
           salon_name: salonName,
           day10_template: day10Tpl,
           day13_template: day13Tpl,
+          pre_session_template: preSessionTpl,
           auto_send_reminders: autoSend,
           reminder_send_hour: Number(sendHour),
           icloud_apple_id: appleId.trim() || null,
@@ -318,6 +323,18 @@ export function SettingsView({
             rows={3}
             value={day13Tpl}
             onChange={(e) => setDay13Tpl(e.target.value)}
+            className="w-full p-3 rounded-xl border border-[#E8E2D9] text-xs"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-[#646E68] mb-1">
+            Seansdan 1 gün əvvəl şablon ({'{{ad}}'}, {'{{saat}}'})
+          </label>
+          <textarea
+            rows={2}
+            value={preSessionTpl}
+            onChange={(e) => setPreSessionTpl(e.target.value)}
             className="w-full p-3 rounded-xl border border-[#E8E2D9] text-xs"
           />
         </div>

@@ -130,7 +130,10 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
     for (const c of data.clients) {
       const cs = data.sessions.filter((s) => s.client_id === c.id);
       const summary = computeCorrectionStatus(cs, now);
-      if (summary.state === 'day10' || summary.state === 'day13') {
+      if (
+        (summary.state === 'day10' || summary.state === 'day13') &&
+        summary.mainSession?.enable_correction_reminders !== false
+      ) {
         const kind = summary.state === 'day10' ? 'reminder_day10' : 'reminder_day13';
         const job = data.whatsapp_jobs.find(
           (j) =>
@@ -141,6 +144,16 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
         if (!job || (job.status !== 'sent' && job.status !== 'cancelled')) {
           count++;
         }
+      }
+    }
+    for (const job of data.whatsapp_jobs) {
+      if (
+        job.kind === 'reminder_pre_session' &&
+        job.status !== 'sent' &&
+        job.status !== 'cancelled' &&
+        new Date(job.scheduled_for).getTime() <= now.getTime()
+      ) {
+        count++;
       }
     }
     return count;
@@ -372,6 +385,7 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
         open={sessionSheetConfig.open}
         onClose={() => setSessionSheetConfig({ open: false })}
         clients={data.clients}
+        sessions={data.sessions}
         zones={data.zones}
         initialClientId={sessionSheetConfig.clientId}
         initialType={sessionSheetConfig.type}

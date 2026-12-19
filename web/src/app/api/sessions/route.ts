@@ -35,6 +35,9 @@ export async function POST(req: NextRequest) {
       zones: Array.isArray(body.zones) ? body.zones : [],
       total_price: Number(body.total_price ?? 0),
       parent_session_id: body.parent_session_id || null,
+      laser_params: body.laser_params && typeof body.laser_params === 'object' ? body.laser_params : {},
+      enable_correction_reminders: body.enable_correction_reminders !== false,
+      enable_pre_session_reminder: Boolean(body.enable_pre_session_reminder),
       notes: String(body.notes || ''),
     });
 

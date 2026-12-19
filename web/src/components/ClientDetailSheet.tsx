@@ -2,12 +2,15 @@
 
 import { useMemo, useState } from 'react';
 import {
+  Bell,
+  BellOff,
   Calendar,
   CheckCircle2,
   Edit3,
   MessageCircle,
   Phone,
   Plus,
+  SlidersHorizontal,
   Sparkles,
   XCircle,
 } from 'lucide-react';
@@ -15,7 +18,8 @@ import { BottomSheet } from './BottomSheet';
 import { CorrectionBadge } from './CorrectionBadge';
 import { computeCorrectionStatus } from '@/lib/correction';
 import { formatWhatsappUrl } from '@/lib/contactParser';
-import { Client, Session, SessionType } from '@/lib/types';
+import { formatLaserParams, getMainSessionNumbersMap } from '@/lib/sessionHelpers';
+import { Client, LaserParams, Session, SessionType } from '@/lib/types';
 
 interface ClientDetailSheetProps {
   client: Client | null;
@@ -59,11 +63,23 @@ function ClientDetailContent({
   const [saveMessage, setSaveMessage] = useState('');
   const [error, setError] = useState('');
 
+  // Seans üzərində lazer parametrlərini redaktə etmək üçün
+  const [editingParamsSessionId, setEditingParamsSessionId] = useState<string | null>(null);
+  const [paramsDraft, setParamsDraft] = useState<LaserParams>({});
+
+  const sessionNumbers = useMemo(() => getMainSessionNumbersMap(sessions), [sessions]);
+
   const clientSessions = useMemo(() => {
     return sessions
       .filter((s) => s.client_id === client.id)
       .sort((a, b) => new Date(b.scheduled_at).getTime() - new Date(a.scheduled_at).getTime());
   }, [sessions, client.id]);
+
+  const mainSessionCount = useMemo(
+    () =>
+      clientSessions.filter((s) => s.status !== 'cancelled' && s.session_type === 'main').length,
+    [clientSessions]
+  );
 
   const correction = useMemo(
     () => computeCorrectionStatus(clientSessions),
@@ -118,11 +134,11 @@ function ClientDetailContent({
     }
   };
 
-  const handleSessionStatus = async (sessionId: string, status: 'completed' | 'cancelled') => {
+  const patchSession = async (sessionId: string, body: Record<string, unknown>) => {
     const res = await fetch(`/api/sessions/${sessionId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
+      body: JSON.stringify(body),
     });
     if (res.ok) {
       const data = await res.json();
@@ -135,8 +151,8 @@ function ClientDetailContent({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <CorrectionBadge summary={correction} />
         <span className="text-xs font-medium text-[#646E68]">
-          Cəmi: <strong className="text-[#17201C]">{totalSpent} AZN</strong> (
-          {clientSessions.filter((s) => s.status !== 'cancelled').length} seans)
+          Cəmi: <strong className="text-[#17201C]">{totalSpent} AZN</strong> •{' '}
+          <strong className="text-[#17201C]">{mainSessionCount}</strong> əsas seans
         </span>
       </div>
 
@@ -289,97 +305,223 @@ function ClientDetailContent({
           </p>
         ) : (
           <div className="space-y-2.5">
-            {clientSessions.map((s) => (
-              <div
-                key={s.id}
-                className={`p-3.5 rounded-2xl bg-white border ${
-                  s.status === 'cancelled' ? 'border-[#E8E2D9] opacity-60' : 'border-[#E8E2D9]'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span
-                        className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
-                          s.session_type === 'correction'
-                            ? 'bg-[#FBF4EB] text-[#8E6234]'
-                            : 'bg-[#E9EFEA] text-[#1E2925]'
-                        }`}
-                      >
-                        {s.session_type === 'correction' ? 'Korreksiya' : 'Əsas Seans'}
-                      </span>
-                      <span className="text-xs font-medium text-[#646E68]">
-                        {formatAzDateTime(s.scheduled_at)}
-                      </span>
-                    </div>
+            {clientSessions.map((s) => {
+              const seqNum = sessionNumbers.get(s.id);
+              const paramTags = formatLaserParams(s.laser_params);
+              const remindersEnabled = s.enable_correction_reminders !== false;
+              const isEditingParams = editingParamsSessionId === s.id;
 
-                    <div className="flex flex-wrap gap-1.5 mt-2">
-                      {s.zones.length > 0 ? (
-                        s.zones.map((z, idx) => (
-                          <span
-                            key={`${s.id}-z-${idx}`}
-                            className="text-xs px-2 py-0.5 rounded-lg bg-[#FAF8F5] border border-[#E8E2D9] text-[#17201C]"
-                          >
-                            {z.name}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-xs text-[#646E68]">Nahiyə qeyd olunmayıb</span>
+              return (
+                <div
+                  key={s.id}
+                  className={`p-3.5 rounded-2xl bg-white border ${
+                    s.status === 'cancelled' ? 'border-[#E8E2D9] opacity-60' : 'border-[#E8E2D9]'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                            s.session_type === 'correction'
+                              ? 'bg-[#FBF4EB] text-[#8E6234]'
+                              : 'bg-[#E9EFEA] text-[#1E2925]'
+                          }`}
+                        >
+                          {s.session_type === 'correction'
+                            ? 'Korreksiya'
+                            : `Seans #${seqNum || '—'}`}
+                        </span>
+                        <span className="text-xs font-medium text-[#646E68]">
+                          {formatAzDateTime(s.scheduled_at)}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5 mt-2">
+                        {s.zones.length > 0 ? (
+                          s.zones.map((z, idx) => (
+                            <span
+                              key={`${s.id}-z-${idx}`}
+                              className="text-xs px-2 py-0.5 rounded-lg bg-[#FAF8F5] border border-[#E8E2D9] text-[#17201C]"
+                            >
+                              {z.name}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-xs text-[#646E68]">Nahiyə qeyd olunmayıb</span>
+                        )}
+                      </div>
+
+                      {paramTags.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1.5">
+                          {paramTags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-[#F3EFE9] text-[#646E68]"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {s.notes && (
+                        <p className="text-xs text-[#646E68] mt-1.5 italic">{s.notes}</p>
                       )}
                     </div>
-                    {s.notes && (
-                      <p className="text-xs text-[#646E68] mt-1.5 italic">{s.notes}</p>
-                    )}
-                  </div>
 
-                  <div className="text-right shrink-0">
-                    <p className="font-mono text-base font-bold text-[#17201C]">
-                      {Number(s.total_price)} ₼
-                    </p>
-                    <span
-                      className={`text-[11px] font-semibold ${
-                        s.status === 'completed'
-                          ? 'text-emerald-700'
+                    <div className="text-right shrink-0">
+                      <p className="font-mono text-base font-bold text-[#17201C]">
+                        {Number(s.total_price)} ₼
+                      </p>
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          s.status === 'completed'
+                            ? 'text-emerald-700'
+                            : s.status === 'cancelled'
+                            ? 'text-rose-600'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {s.status === 'completed'
+                          ? 'Tamamlandı'
                           : s.status === 'cancelled'
-                          ? 'text-rose-600'
-                          : 'text-amber-700'
-                      }`}
-                    >
-                      {s.status === 'completed'
-                        ? 'Tamamlandı'
-                        : s.status === 'cancelled'
-                        ? 'Ləğv edilib'
-                        : 'Planlaşdırılıb'}
-                    </span>
+                          ? 'Ləğv edilib'
+                          : 'Planlaşdırılıb'}
+                      </span>
+                    </div>
                   </div>
-                </div>
 
-                {s.status === 'scheduled' && (
-                  <div className="flex items-center gap-2 mt-3 pt-2.5 border-t border-[#F3EFE9]">
-                    <button
-                      type="button"
-                      onClick={() => handleSessionStatus(s.id, 'completed')}
-                      className="flex-1 py-1.5 px-2.5 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-semibold flex items-center justify-center gap-1 min-block-size-0"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Tamamla
-                    </button>
-                    <a
-                      href={`/api/sessions/${s.id}/ics`}
-                      className="py-1.5 px-2.5 rounded-xl bg-[#F3EFE9] text-[#17201C] text-xs font-semibold flex items-center justify-center gap-1 min-block-size-0"
-                    >
-                      <Calendar className="w-3.5 h-3.5" /> .ics
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => handleSessionStatus(s.id, 'cancelled')}
-                      className="py-1.5 px-2.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold flex items-center justify-center gap-1 min-block-size-0"
-                    >
-                      <XCircle className="w-3.5 h-3.5" /> Ləğv
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
+                  {/* Xatırlatma & Lazer Parametrləri idarəetmə sətri */}
+                  {s.status !== 'cancelled' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5 pt-2 border-t border-[#F3EFE9]">
+                      <div className="flex items-center gap-1.5">
+                        {s.session_type === 'main' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void patchSession(s.id, {
+                                enable_correction_reminders: !remindersEnabled,
+                              })
+                            }
+                            className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 min-block-size-0 ${
+                              remindersEnabled
+                                ? 'bg-[#E9EFEA] text-[#1E2925]'
+                                : 'bg-[#F3EFE9] text-[#646E68]'
+                            }`}
+                          >
+                            {remindersEnabled ? (
+                              <Bell className="w-3 h-3" />
+                            ) : (
+                              <BellOff className="w-3 h-3" />
+                            )}
+                            {remindersEnabled ? 'Xatırlatma: Aktiv' : 'Xatırlatma: Bağlı'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isEditingParams) {
+                              setEditingParamsSessionId(null);
+                            } else {
+                              setEditingParamsSessionId(s.id);
+                              setParamsDraft({ ...(s.laser_params || {}) });
+                            }
+                          }}
+                          className="px-2 py-1 rounded-lg bg-[#FAF8F5] border border-[#E8E2D9] text-[11px] font-semibold text-[#646E68] flex items-center gap-1 min-block-size-0"
+                        >
+                          <SlidersHorizontal className="w-3 h-3" /> Parametrlər
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isEditingParams && (
+                    <div className="mt-2.5 p-2.5 rounded-xl bg-[#FAF8F5] border border-[#E8E2D9] space-y-2">
+                      <div className="grid grid-cols-4 gap-1.5">
+                        <input
+                          type="text"
+                          placeholder="J"
+                          value={paramsDraft.power_j || ''}
+                          onChange={(e) =>
+                            setParamsDraft((p) => ({ ...p, power_j: e.target.value }))
+                          }
+                          className="px-2 py-1.5 rounded-lg border border-[#E8E2D9] bg-white font-mono text-xs min-block-size-0"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Hz"
+                          value={paramsDraft.frequency_hz || ''}
+                          onChange={(e) =>
+                            setParamsDraft((p) => ({ ...p, frequency_hz: e.target.value }))
+                          }
+                          className="px-2 py-1.5 rounded-lg border border-[#E8E2D9] bg-white font-mono text-xs min-block-size-0"
+                        />
+                        <input
+                          type="text"
+                          placeholder="ms"
+                          value={paramsDraft.pulse_ms || ''}
+                          onChange={(e) =>
+                            setParamsDraft((p) => ({ ...p, pulse_ms: e.target.value }))
+                          }
+                          className="px-2 py-1.5 rounded-lg border border-[#E8E2D9] bg-white font-mono text-xs min-block-size-0"
+                        />
+                        <select
+                          value={paramsDraft.skin_type || ''}
+                          onChange={(e) =>
+                            setParamsDraft((p) => ({ ...p, skin_type: e.target.value }))
+                          }
+                          className="px-1.5 py-1.5 rounded-lg border border-[#E8E2D9] bg-white text-xs min-block-size-0"
+                        >
+                          <option value="">Tip</option>
+                          <option value="I">I</option>
+                          <option value="II">II</option>
+                          <option value="III">III</option>
+                          <option value="IV">IV</option>
+                          <option value="V">V</option>
+                          <option value="VI">VI</option>
+                        </select>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await patchSession(s.id, { laser_params: paramsDraft });
+                          setEditingParamsSessionId(null);
+                        }}
+                        className="w-full py-1.5 rounded-lg bg-[#1E2925] text-white text-xs font-semibold min-block-size-0"
+                      >
+                        Parametrləri Saxla
+                      </button>
+                    </div>
+                  )}
+
+                  {s.status === 'scheduled' && (
+                    <div className="flex items-center gap-2 mt-2.5 pt-2.5 border-t border-[#F3EFE9]">
+                      <button
+                        type="button"
+                        onClick={() => void patchSession(s.id, { status: 'completed' })}
+                        className="flex-1 py-1.5 px-2.5 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-semibold flex items-center justify-center gap-1 min-block-size-0"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Tamamla
+                      </button>
+                      <a
+                        href={`/api/sessions/${s.id}/ics`}
+                        className="py-1.5 px-2.5 rounded-xl bg-[#F3EFE9] text-[#17201C] text-xs font-semibold flex items-center justify-center gap-1 min-block-size-0"
+                      >
+                        <Calendar className="w-3.5 h-3.5" /> .ics
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void patchSession(s.id, { status: 'cancelled' })}
+                        className="py-1.5 px-2.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold flex items-center justify-center gap-1 min-block-size-0"
+                      >
+                        <XCircle className="w-3.5 h-3.5" /> Ləğv
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

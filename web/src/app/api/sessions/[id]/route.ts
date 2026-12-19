@@ -18,6 +18,9 @@ export async function PATCH(
       duration_minutes: body.duration_minutes,
       zones: body.zones,
       total_price: body.total_price !== undefined ? Number(body.total_price) : undefined,
+      laser_params: body.laser_params,
+      enable_correction_reminders: body.enable_correction_reminders,
+      enable_pre_session_reminder: body.enable_pre_session_reminder,
       notes: body.notes,
     });
     return NextResponse.json({ session });

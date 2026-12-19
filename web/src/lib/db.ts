@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import {
   AppSettings,
   Client,
+  LaserParams,
   Session,
   SessionStatus,
   SessionType,
@@ -33,11 +34,23 @@ function getSupabase(): SupabaseClient {
   return cachedSupabase;
 }
 
-export function renderMessageTemplate(template: string, client: Client): string {
+export function renderMessageTemplate(
+  template: string,
+  client: Client,
+  extra?: { scheduledAt?: string }
+): string {
   const displayName = client.full_name?.trim() || client.code;
+  const timeStr = extra?.scheduledAt
+    ? new Date(extra.scheduledAt).toLocaleTimeString('az-AZ', {
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'Asia/Baku',
+      })
+    : '';
   return template
     .replace(/\{\{ad\}\}/gi, displayName)
-    .replace(/\{\{kod\}\}/gi, client.code);
+    .replace(/\{\{kod\}\}/gi, client.code)
+    .replace(/\{\{saat\}\}/gi, timeStr);
 }
 
 // ============================================================================
@@ -163,6 +176,9 @@ function createSeedData(): LocalDbShape {
       total_price: 60,
       correction_deadline: addDaysIso(s1Time, 14),
       parent_session_id: null,
+      laser_params: { power_j: '14', frequency_hz: '10', pulse_ms: '30', skin_type: 'III' },
+      enable_correction_reminders: true,
+      enable_pre_session_reminder: false,
       notes: '',
       created_at: s1Time,
       updated_at: s1Time,
@@ -181,6 +197,9 @@ function createSeedData(): LocalDbShape {
       total_price: 55,
       correction_deadline: addDaysIso(s2Time, 14),
       parent_session_id: null,
+      laser_params: { power_j: '16', frequency_hz: '8', pulse_ms: '25', skin_type: 'II' },
+      enable_correction_reminders: true,
+      enable_pre_session_reminder: false,
       notes: '',
       created_at: s2Time,
       updated_at: s2Time,
@@ -196,6 +215,9 @@ function createSeedData(): LocalDbShape {
       total_price: 80,
       correction_deadline: addDaysIso(s3Time, 14),
       parent_session_id: null,
+      laser_params: { power_j: '12', frequency_hz: '10', pulse_ms: '35', skin_type: 'IV' },
+      enable_correction_reminders: true,
+      enable_pre_session_reminder: false,
       notes: '5 AZN endirim edildi',
       created_at: s3Time,
       updated_at: s3Time,
@@ -214,6 +236,9 @@ function createSeedData(): LocalDbShape {
       total_price: 35,
       correction_deadline: addDaysIso(s4Time, 14),
       parent_session_id: null,
+      laser_params: {},
+      enable_correction_reminders: true,
+      enable_pre_session_reminder: true,
       notes: '',
       created_at: now.toISOString(),
       updated_at: now.toISOString(),
@@ -229,6 +254,9 @@ function createSeedData(): LocalDbShape {
       total_price: 0,
       correction_deadline: null,
       parent_session_id: 's-1',
+      laser_params: { power_j: '14', frequency_hz: '10', pulse_ms: '30', skin_type: 'III' },
+      enable_correction_reminders: false,
+      enable_pre_session_reminder: false,
       notes: '14 günlük pulsuz korreksiya',
       created_at: now.toISOString(),
       updated_at: now.toISOString(),
@@ -247,6 +275,9 @@ function createSeedData(): LocalDbShape {
       total_price: 50,
       correction_deadline: addDaysIso(s6Time, 14),
       parent_session_id: null,
+      laser_params: { power_j: '15', frequency_hz: '9', pulse_ms: '30', skin_type: 'III' },
+      enable_correction_reminders: true,
+      enable_pre_session_reminder: false,
       notes: '',
       created_at: s6Time,
       updated_at: s6Time,
@@ -262,6 +293,8 @@ function createSeedData(): LocalDbShape {
       'Salam, {{ad}}! Lazer epilyasiya seansınızdan 10 gün keçdi. Pulsuz korreksiya üçün son 4 gününüz qalıb. Uyğun vaxt təyin etmək istəyirsinizsə yazın.',
     day13_template:
       'Salam, {{ad}}! Xatırladaq ki, pulsuz korreksiya müddətiniz sabah (14-cü gün) bitir. Gəlmək istəyirsinizsə bu gün vaxt təyin edək.',
+    pre_session_template:
+      'Salam, {{ad}}! Sabah saat {{saat}}-da lazer epilyasiya seansınız var. Sizi gözləyirik.',
     auto_send_reminders: false,
     reminder_send_hour: 10,
     icloud_apple_id: null,
@@ -361,6 +394,7 @@ export const db = {
       'salon_name',
       'day10_template',
       'day13_template',
+      'pre_session_template',
       'auto_send_reminders',
       'reminder_send_hour',
       'icloud_apple_id',
@@ -695,6 +729,9 @@ export const db = {
     zones: SessionZoneItem[];
     total_price: number;
     parent_session_id?: string | null;
+    laser_params?: LaserParams;
+    enable_correction_reminders?: boolean;
+    enable_pre_session_reminder?: boolean;
     notes?: string;
   }): Promise<Session> {
     const client = await this.getClient(input.client_id);
@@ -703,6 +740,10 @@ export const db = {
 
     const correctionDeadline =
       input.session_type === 'main' ? addDaysIso(input.scheduled_at, 14) : null;
+    const enableCorrectionReminders =
+      input.session_type === 'main' ? input.enable_correction_reminders !== false : false;
+    const enablePreSessionReminder = Boolean(input.enable_pre_session_reminder);
+    const laserParams: LaserParams = input.laser_params || {};
 
     let created: Session;
     if (!isSupabaseConfigured()) {
@@ -719,14 +760,21 @@ export const db = {
         total_price: Number(input.total_price),
         correction_deadline: correctionDeadline,
         parent_session_id: input.parent_session_id || null,
+        laser_params: laserParams,
+        enable_correction_reminders: enableCorrectionReminders,
+        enable_pre_session_reminder: enablePreSessionReminder,
         notes: (input.notes || '').trim(),
         created_at: now,
         updated_at: now,
       };
       data.sessions.push(created);
 
-      // Əsas seansdırsa, 10-cu və 13-cü gün xatırlatmalarını planla
-      if (created.session_type === 'main' && created.status !== 'cancelled') {
+      // Əsas seansda istifadəçi xatırlatma seçibsə, 10-cu və 13-cü gün xatırlatmalarını planla
+      if (
+        created.session_type === 'main' &&
+        created.status !== 'cancelled' &&
+        enableCorrectionReminders
+      ) {
         const hour = settings.reminder_send_hour ?? 10;
         data.whatsapp_jobs.push(
           {
@@ -758,6 +806,30 @@ export const db = {
         );
       }
 
+      // İstifadəçi seansdan 1 gün əvvəl xatırlatma seçibsə
+      if (enablePreSessionReminder && created.status === 'scheduled') {
+        const preTpl =
+          settings.pre_session_template ||
+          'Salam, {{ad}}! Sabah saat {{saat}}-da lazer epilyasiya seansınız var. Sizi gözləyirik.';
+        const dayBeforeMs = new Date(created.scheduled_at).getTime() - 24 * 60 * 60 * 1000;
+        const scheduledFor = new Date(Math.max(Date.now(), dayBeforeMs)).toISOString();
+        data.whatsapp_jobs.push({
+          id: crypto.randomUUID(),
+          client_id: client.id,
+          session_id: created.id,
+          kind: 'reminder_pre_session',
+          phone: client.phone,
+          message_text: renderMessageTemplate(preTpl, client, {
+            scheduledAt: created.scheduled_at,
+          }),
+          scheduled_for: scheduledFor,
+          status: 'pending',
+          error_message: null,
+          sent_at: null,
+          created_at: now,
+        });
+      }
+
       // Korreksiya təyin olunubsa, gözləyən xatırlatmaları ləğv et
       if (created.session_type === 'correction' && created.status !== 'cancelled') {
         data.whatsapp_jobs = data.whatsapp_jobs.map((j) =>
@@ -786,6 +858,9 @@ export const db = {
         total_price: Number(input.total_price),
         correction_deadline: correctionDeadline,
         parent_session_id: input.parent_session_id || null,
+        laser_params: laserParams,
+        enable_correction_reminders: enableCorrectionReminders,
+        enable_pre_session_reminder: enablePreSessionReminder,
         notes: (input.notes || '').trim(),
       })
       .select('*')
@@ -793,9 +868,23 @@ export const db = {
     if (error) throw new Error(error.message);
     created = data;
 
-    if (created.session_type === 'main' && created.status !== 'cancelled') {
+    const jobsToInsert: {
+      client_id: string;
+      session_id: string;
+      kind: WhatsappJobKind;
+      phone: string;
+      message_text: string;
+      scheduled_for: string;
+      status: WhatsappJobStatus;
+    }[] = [];
+
+    if (
+      created.session_type === 'main' &&
+      created.status !== 'cancelled' &&
+      enableCorrectionReminders
+    ) {
       const hour = settings.reminder_send_hour ?? 10;
-      await sb.from('whatsapp_jobs').insert([
+      jobsToInsert.push(
         {
           client_id: client.id,
           session_id: created.id,
@@ -813,8 +902,30 @@ export const db = {
           message_text: renderMessageTemplate(settings.day13_template, client),
           scheduled_for: addDaysIso(created.scheduled_at, 13, hour),
           status: 'pending',
-        },
-      ]);
+        }
+      );
+    }
+
+    if (enablePreSessionReminder && created.status === 'scheduled') {
+      const preTpl =
+        settings.pre_session_template ||
+        'Salam, {{ad}}! Sabah saat {{saat}}-da lazer epilyasiya seansınız var. Sizi gözləyirik.';
+      const dayBeforeMs = new Date(created.scheduled_at).getTime() - 24 * 60 * 60 * 1000;
+      jobsToInsert.push({
+        client_id: client.id,
+        session_id: created.id,
+        kind: 'reminder_pre_session',
+        phone: client.phone,
+        message_text: renderMessageTemplate(preTpl, client, {
+          scheduledAt: created.scheduled_at,
+        }),
+        scheduled_for: new Date(Math.max(Date.now(), dayBeforeMs)).toISOString(),
+        status: 'pending',
+      });
+    }
+
+    if (jobsToInsert.length > 0) {
+      await sb.from('whatsapp_jobs').insert(jobsToInsert);
     }
 
     if (created.session_type === 'correction' && created.status !== 'cancelled') {
@@ -837,6 +948,9 @@ export const db = {
       duration_minutes: number;
       zones: SessionZoneItem[];
       total_price: number;
+      laser_params: LaserParams;
+      enable_correction_reminders: boolean;
+      enable_pre_session_reminder: boolean;
       notes: string;
     }>
   ): Promise<Session> {
@@ -858,6 +972,62 @@ export const db = {
       if (patch.status === 'cancelled') {
         data.whatsapp_jobs = data.whatsapp_jobs.map((j) =>
           j.session_id === id && j.status === 'pending' ? { ...j, status: 'cancelled' } : j
+        );
+      }
+      if (patch.enable_correction_reminders === false) {
+        data.whatsapp_jobs = data.whatsapp_jobs.map((j) =>
+          j.session_id === id &&
+          (j.kind === 'reminder_day10' || j.kind === 'reminder_day13') &&
+          j.status === 'pending'
+            ? { ...j, status: 'cancelled' }
+            : j
+        );
+      } else if (patch.enable_correction_reminders === true && existing.session_type === 'main') {
+        const client = data.clients.find((c) => c.id === existing.client_id);
+        const hasPending = data.whatsapp_jobs.some(
+          (j) =>
+            j.session_id === id &&
+            (j.kind === 'reminder_day10' || j.kind === 'reminder_day13') &&
+            (j.status === 'pending' || j.status === 'sent' || j.status === 'queued')
+        );
+        if (client && !hasPending) {
+          const hour = data.settings.reminder_send_hour ?? 10;
+          const now = new Date().toISOString();
+          data.whatsapp_jobs.push(
+            {
+              id: crypto.randomUUID(),
+              client_id: client.id,
+              session_id: id,
+              kind: 'reminder_day10',
+              phone: client.phone,
+              message_text: renderMessageTemplate(data.settings.day10_template, client),
+              scheduled_for: addDaysIso(nextScheduled, 10, hour),
+              status: 'pending',
+              error_message: null,
+              sent_at: null,
+              created_at: now,
+            },
+            {
+              id: crypto.randomUUID(),
+              client_id: client.id,
+              session_id: id,
+              kind: 'reminder_day13',
+              phone: client.phone,
+              message_text: renderMessageTemplate(data.settings.day13_template, client),
+              scheduled_for: addDaysIso(nextScheduled, 13, hour),
+              status: 'pending',
+              error_message: null,
+              sent_at: null,
+              created_at: now,
+            }
+          );
+        }
+      }
+      if (patch.enable_pre_session_reminder === false) {
+        data.whatsapp_jobs = data.whatsapp_jobs.map((j) =>
+          j.session_id === id && j.kind === 'reminder_pre_session' && j.status === 'pending'
+            ? { ...j, status: 'cancelled' }
+            : j
         );
       }
       writeLocalDb(data);
@@ -889,6 +1059,22 @@ export const db = {
         .from('whatsapp_jobs')
         .update({ status: 'cancelled' })
         .eq('session_id', id)
+        .eq('status', 'pending');
+    }
+    if (patch.enable_correction_reminders === false) {
+      await sb
+        .from('whatsapp_jobs')
+        .update({ status: 'cancelled' })
+        .eq('session_id', id)
+        .in('kind', ['reminder_day10', 'reminder_day13'])
+        .eq('status', 'pending');
+    }
+    if (patch.enable_pre_session_reminder === false) {
+      await sb
+        .from('whatsapp_jobs')
+        .update({ status: 'cancelled' })
+        .eq('session_id', id)
+        .eq('kind', 'reminder_pre_session')
         .eq('status', 'pending');
     }
     return data;

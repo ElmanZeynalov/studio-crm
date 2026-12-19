@@ -43,6 +43,9 @@ create table if not exists public.sessions (
   total_price numeric(10, 2) not null default 0,
   correction_deadline timestamptz,
   parent_session_id uuid references public.sessions(id) on delete set null,
+  laser_params jsonb not null default '{}'::jsonb,
+  enable_correction_reminders boolean not null default true,
+  enable_pre_session_reminder boolean not null default false,
   notes text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -51,12 +54,12 @@ create table if not exists public.sessions (
 create index if not exists sessions_client_idx on public.sessions (client_id, scheduled_at desc);
 create index if not exists sessions_scheduled_idx on public.sessions (scheduled_at);
 
--- 4. WhatsApp Mesaj Növbəsi (10/13-cü gün xatırlatmalar + Toplu mesaj)
+-- 4. WhatsApp Mesaj Növbəsi (10/13-cü gün xatırlatmalar + Seansdan əvvəl + Toplu mesaj)
 create table if not exists public.whatsapp_jobs (
   id uuid primary key default gen_random_uuid(),
   client_id uuid references public.clients(id) on delete cascade,
   session_id uuid references public.sessions(id) on delete set null,
-  kind text not null check (kind in ('reminder_day10', 'reminder_day13', 'broadcast', 'manual')),
+  kind text not null check (kind in ('reminder_day10', 'reminder_day13', 'reminder_pre_session', 'broadcast', 'manual')),
   phone text not null,
   message_text text not null,
   scheduled_for timestamptz not null default now(),
@@ -76,6 +79,7 @@ create table if not exists public.app_settings (
   shortcut_token text not null default encode(gen_random_bytes(16), 'hex'),
   day10_template text not null default 'Salam, {{ad}}! Lazer epilyasiya seansınızdan 10 gün keçdi. Pulsuz korreksiya üçün son 4 gününüz qalıb. Uyğun vaxt təyin etmək istəyirsinizsə yazın.',
   day13_template text not null default 'Salam, {{ad}}! Xatırladaq ki, pulsuz korreksiya müddətiniz sabah (14-cü gün) bitir. Gəlmək istəyirsinizsə bu gün vaxt təyin edək.',
+  pre_session_template text not null default 'Salam, {{ad}}! Sabah saat {{saat}}-da lazer epilyasiya seansınız var. Sizi gözləyirik.',
   auto_send_reminders boolean not null default false,
   reminder_send_hour integer not null default 10,
   icloud_apple_id text,
