@@ -30,14 +30,47 @@ export function splitCodeAndName(rawName: string): { code: string; fullName: str
   const match = cleaned.match(/^(M[0-9A-Za-z_-]*)\b(.*)$/i);
   if (!match) return null;
   const code = match[1].toUpperCase();
-  // Yalnız M + rəqəm və ya M... kodu kimi qəbul edirik
   if (!/^M\d+/i.test(code)) return null;
   const fullName = match[2].trim();
   return { code, fullName };
 }
 
 function unfoldVcard(raw: string): string {
-  return raw.replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '');
+  return raw
+    .replace(/=\r\n/g, '')
+    .replace(/=\n/g, '')
+    .replace(/\r\n[ \t]/g, '')
+    .replace(/\n[ \t]/g, '');
+}
+
+function decodeQuotedPrintableUtf8(input: string): string {
+  const bytes: number[] = [];
+  for (let i = 0; i < input.length; i++) {
+    if (input[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(input.slice(i + 1, i + 3))) {
+      bytes.push(parseInt(input.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      const encoded = Buffer.from(input[i], 'utf8');
+      for (const b of encoded) bytes.push(b);
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function extractVcardPropertyValue(line: string): string {
+  const colonIdx = line.indexOf(':');
+  if (colonIdx === -1) return '';
+  const meta = line.slice(0, colonIdx).toUpperCase();
+  let val = line.slice(colonIdx + 1).trim();
+  if (meta.includes('QUOTED-PRINTABLE')) {
+    val = decodeQuotedPrintableUtf8(val);
+  }
+  return val
+    .replace(/\\n/gi, ' ')
+    .replace(/\\,/g, ',')
+    .replace(/\\;/g, ';')
+    .replace(/\\\\/g, '\\')
+    .trim();
 }
 
 function parseVcard(rawVcard: string, href: string, etag: string | null): ParsedContact | null {
@@ -50,12 +83,12 @@ function parseVcard(rawVcard: string, href: string, etag: string | null): Parsed
 
   for (const line of lines) {
     if (/^FN[:;]/i.test(line)) {
-      fn = line.split(':').slice(1).join(':').trim();
+      fn = extractVcardPropertyValue(line);
     } else if (/^N[:;]/i.test(line)) {
-      const parts = line.split(':').slice(1).join(':').split(';');
+      const parts = extractVcardPropertyValue(line).split(';');
       nField = [parts[1], parts[0]].filter(Boolean).join(' ').trim();
     } else if (!tel && /^TEL[:;]/i.test(line)) {
-      tel = line.split(':').slice(1).join(':').trim();
+      tel = extractVcardPropertyValue(line);
     }
   }
 
@@ -179,7 +212,7 @@ async function discoverAddressbookUrl(authHeader: string): Promise<string> {
 
   const xml1 = parser.parse(step1.text);
   const resp1 = asArray(xml1?.multistatus?.response)[0];
-  const propstat1 = asArray(resp1?.propstat)[0];
+  const propstat1 = asArray(resp1?.propstat).find((ps) => ps?.prop?.['current-user-principal']) || asArray(resp1?.propstat)[0];
   const principalHref = propstat1?.prop?.['current-user-principal']?.href;
   if (!principalHref) throw new Error('iCloud principal URL tapılmadı.');
 
@@ -197,7 +230,7 @@ async function discoverAddressbookUrl(authHeader: string): Promise<string> {
 
   const xml2 = parser.parse(step2.text);
   const resp2 = asArray(xml2?.multistatus?.response)[0];
-  const propstat2 = asArray(resp2?.propstat)[0];
+  const propstat2 = asArray(resp2?.propstat).find((ps) => ps?.prop?.['addressbook-home-set']) || asArray(resp2?.propstat)[0];
   const homeHref = propstat2?.prop?.['addressbook-home-set']?.href;
   if (!homeHref) throw new Error('iCloud addressbook-home-set tapılmadı.');
 
@@ -229,8 +262,8 @@ async function discoverAddressbookUrl(authHeader: string): Promise<string> {
 
 /**
  * 2-tərəfli iCloud CardDAV sinxronizasiyası:
- * 1) Platformada redaktə edilən müştəriləri (pending_contact_push = true) iPhone iCloud Contacts-a yazır.
- * 2) iCloud Contacts-dakı M... müştəriləri çəkib platformada yaradır/yeniləyir.
+ * 1) iCloud Contacts-dakı M... kontaktlarını çəkir (push gözləyənləri əzmədən, amma href-i bağlayır).
+ * 2) Platformada redaktə/əlavə edilən müştəriləri (pending_contact_push = true) iPhone iCloud Contacts-a yazır.
  */
 export async function syncIcloudContacts(): Promise<{
   pushed: number;
@@ -253,71 +286,7 @@ export async function syncIcloudContacts(): Promise<{
 
   const addressbookUrl = await discoverAddressbookUrl(authHeader);
 
-  // 1) PUSH: Platformada redaktə olunan müştəriləri iCloud-a yaz
-  const { data: pendingClients } = await supabase
-    .from('clients')
-    .select('*')
-    .eq('pending_contact_push', true);
-
-  let pushed = 0;
-  for (const client of pendingClients || []) {
-    try {
-      let existingVcard: string | null = null;
-      let targetUrl = client.icloud_href
-        ? resolveUrl(addressbookUrl, client.icloud_href)
-        : `${addressbookUrl.replace(/\/?$/, '/')}${client.id}.vcf`;
-
-      if (client.icloud_href) {
-        const getRes = await fetch(targetUrl, {
-          headers: { Authorization: authHeader },
-        });
-        if (getRes.ok) {
-          existingVcard = await getRes.text();
-        }
-      }
-
-      const vcardBody = buildUpdatedVcard(
-        existingVcard,
-        client.code,
-        client.full_name || '',
-        client.phone
-      );
-
-      const putHeaders: Record<string, string> = {
-        Authorization: authHeader,
-        'Content-Type': 'text/vcard; charset=utf-8',
-      };
-      if (client.icloud_href && client.icloud_etag) {
-        putHeaders['If-Match'] = client.icloud_etag;
-      } else if (!client.icloud_href) {
-        putHeaders['If-None-Match'] = '*';
-      }
-
-      const putRes = await fetch(targetUrl, {
-        method: 'PUT',
-        headers: putHeaders,
-        body: vcardBody,
-      });
-
-      if (putRes.ok || putRes.status === 201 || putRes.status === 204) {
-        const newEtag = putRes.headers.get('etag');
-        await supabase
-          .from('clients')
-          .update({
-            icloud_href: targetUrl,
-            icloud_etag: newEtag || client.icloud_etag,
-            pending_contact_push: false,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', client.id);
-        pushed++;
-      }
-    } catch (err) {
-      console.error('[carddav] push error for client', client.code, err);
-    }
-  }
-
-  // 2) PULL: iCloud Contacts-dakı M... kontaktlarını çək
+  // 1) PULL: iCloud Contacts-dakı M... kontaktlarını çək
   const reportRes = await davRequest(
     addressbookUrl,
     'REPORT',
@@ -343,22 +312,30 @@ export async function syncIcloudContacts(): Promise<{
   for (const item of responses) {
     const href = item?.href ? resolveUrl(addressbookUrl, item.href) : null;
     const propstats = asArray(item?.propstat);
-    const prop = propstats[0]?.prop;
-    const etag = prop?.getetag || null;
-    const vcard = prop?.['address-data'];
+    const propWithData = propstats.find((ps) => ps?.prop?.['address-data'])?.prop;
+    const etag = propWithData?.getetag || propstats[0]?.prop?.getetag || null;
+    const vcard = propWithData?.['address-data'];
     if (!href || typeof vcard !== 'string') continue;
 
     const contact = parseVcard(vcard, href, etag);
     if (!contact) continue;
 
-    // Platformada push gözləyən müştərini köhnə iCloud datası ilə əzmə
     const { data: existing } = await supabase
       .from('clients')
-      .select('id, pending_contact_push, icloud_etag')
-      .or(`code.ilike.${contact.code},icloud_href.eq.${href}`)
+      .select('id, pending_contact_push, icloud_etag, icloud_href')
+      .or(`code.ilike."${contact.code}",icloud_href.eq."${href}"`)
       .maybeSingle();
 
-    if (existing?.pending_contact_push) continue;
+    if (existing?.pending_contact_push) {
+      // Href hələ bağlanmayıbsa bağla ki, PUSH yeni dublikat yaratmasın
+      if (!existing.icloud_href) {
+        await supabase
+          .from('clients')
+          .update({ icloud_href: href, icloud_etag: etag })
+          .eq('id', existing.id);
+      }
+      continue;
+    }
 
     if (existing) {
       if (existing.icloud_etag !== etag) {
@@ -385,6 +362,82 @@ export async function syncIcloudContacts(): Promise<{
         pending_contact_push: false,
       });
       pulled++;
+    }
+  }
+
+  // 2) PUSH: Platformada redaktə olunan və ya yaradılan müştəriləri iCloud-a yaz
+  const { data: pendingClients } = await supabase
+    .from('clients')
+    .select('*')
+    .eq('pending_contact_push', true);
+
+  let pushed = 0;
+  for (const client of pendingClients || []) {
+    try {
+      let existingVcard: string | null = null;
+      let freshEtag: string | null = client.icloud_etag;
+      const targetUrl = client.icloud_href
+        ? resolveUrl(addressbookUrl, client.icloud_href)
+        : `${addressbookUrl.replace(/\/?$/, '/')}${client.id}.vcf`;
+
+      if (client.icloud_href) {
+        const getRes = await fetch(targetUrl, {
+          headers: { Authorization: authHeader },
+        });
+        if (getRes.ok) {
+          existingVcard = await getRes.text();
+          freshEtag = getRes.headers.get('etag') || freshEtag;
+        }
+      }
+
+      const vcardBody = buildUpdatedVcard(
+        existingVcard,
+        client.code,
+        client.full_name || '',
+        client.phone
+      );
+
+      const putHeaders: Record<string, string> = {
+        Authorization: authHeader,
+        'Content-Type': 'text/vcard; charset=utf-8',
+      };
+      if (client.icloud_href && freshEtag) {
+        putHeaders['If-Match'] = freshEtag;
+      } else if (!client.icloud_href) {
+        putHeaders['If-None-Match'] = '*';
+      }
+
+      let putRes = await fetch(targetUrl, {
+        method: 'PUT',
+        headers: putHeaders,
+        body: vcardBody,
+      });
+
+      // ETag köhnəlibsə (412) təzə ETag-siz yenidən cəhd et
+      if (putRes.status === 412 && client.icloud_href) {
+        delete putHeaders['If-Match'];
+        putRes = await fetch(targetUrl, {
+          method: 'PUT',
+          headers: putHeaders,
+          body: vcardBody,
+        });
+      }
+
+      if (putRes.ok || putRes.status === 201 || putRes.status === 204) {
+        const newEtag = putRes.headers.get('etag');
+        await supabase
+          .from('clients')
+          .update({
+            icloud_href: targetUrl,
+            icloud_etag: newEtag || freshEtag,
+            pending_contact_push: false,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', client.id);
+        pushed++;
+      }
+    } catch (err) {
+      console.error('[carddav] push error for client', client.code, err);
     }
   }
 

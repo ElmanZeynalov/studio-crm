@@ -43,9 +43,13 @@ function buildVevent(session: Session, client: Client | undefined, salonName: st
     .filter(Boolean)
     .join('\n');
 
+  const updatedMs = new Date(session.updated_at || session.created_at).getTime();
+  const sequence = Number.isFinite(updatedMs) ? Math.floor(updatedMs / 1000) : 0;
+
   return [
     'BEGIN:VEVENT',
     `UID:session-${session.id}@lazerstudio`,
+    `SEQUENCE:${sequence}`,
     `DTSTAMP:${formatIcsDateUtc(session.updated_at || session.created_at)}`,
     `DTSTART:${formatIcsDateUtc(start.toISOString())}`,
     `DTEND:${formatIcsDateUtc(end.toISOString())}`,
@@ -66,8 +70,12 @@ export function buildIcsFeed(
   clientsById: Map<string, Client>,
   salonName: string
 ): string {
-  const activeEvents = sessions
-    .filter((s) => s.status !== 'cancelled')
+  const cutoffCancelledMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const relevantEvents = sessions
+    .filter((s) => {
+      if (s.status !== 'cancelled') return true;
+      return new Date(s.scheduled_at).getTime() >= cutoffCancelledMs;
+    })
     .map((s) => buildVevent(s, clientsById.get(s.client_id), salonName));
 
   return [
@@ -80,7 +88,7 @@ export function buildIcsFeed(
     'X-WR-TIMEZONE:Asia/Baku',
     'REFRESH-INTERVAL;VALUE=DURATION:PT15M',
     'X-PUBLISHED-TTL:PT15M',
-    ...activeEvents,
+    ...relevantEvents,
     'END:VCALENDAR',
     '',
   ].join('\r\n');
@@ -96,6 +104,7 @@ export function buildSingleSessionIcs(
     'VERSION:2.0',
     'PRODID:-//Lazer Studio CRM//AZ//EN',
     'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
     buildVevent(session, client, salonName),
     'END:VCALENDAR',
     '',

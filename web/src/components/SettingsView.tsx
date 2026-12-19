@@ -6,6 +6,7 @@ import {
   Check,
   Cloud,
   Copy,
+  Download,
   LogOut,
   Plus,
   QrCode,
@@ -478,6 +479,23 @@ export function SettingsView({
             </button>
           </div>
         </div>
+      </section>
+
+      {/* 5. Ehtiyat Nüsxə (CSV / Excel Export) */}
+      <section className="p-4 rounded-2xl bg-white border border-[#E8E2D9] space-y-2.5">
+        <h2 className="text-[15px] font-bold text-[#17201C]">Məlumatların Ehtiyat Nüsxəsi</h2>
+        <p className="text-xs text-[#646E68]">
+          Bütün müştəriləri, seansları və AZN məbləğlərini Excel / Numbers üçün `.csv` faylı kimi
+          yükləyin.
+        </p>
+        <a
+          href="/api/export"
+          download
+          className="w-full py-3 rounded-2xl bg-[#F3EFE9] text-[#17201C] text-xs font-semibold flex items-center justify-center gap-2 active:scale-[0.98] transition"
+        >
+          <Download className="w-4 h-4 text-[#1E2925]" />
+          CSV Backup Yüklə
+        </a>
       </section>
     </div>
   );

@@ -1,7 +1,8 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Calendar as CalendarIcon, Check, Copy, ExternalLink, Plus } from 'lucide-react';
+import { Calendar as CalendarIcon, Check, Clock, Copy, ExternalLink, Plus } from 'lucide-react';
+import { getAvailableSlotsForDay } from '@/lib/sessionHelpers';
 import { AppSettings, Client, Session } from '@/lib/types';
 
 interface CalendarViewProps {
@@ -9,7 +10,7 @@ interface CalendarViewProps {
   sessions: Session[];
   settings: AppSettings;
   onSelectClient: (client: Client) => void;
-  onOpenNewSessionOnDate: (dateStr: string) => void;
+  onOpenNewSessionOnDate: (dateStr: string, timeStr?: string) => void;
 }
 
 function toBakuDateStr(date: Date): string {
@@ -25,7 +26,8 @@ export function CalendarView({
   onOpenNewSessionOnDate,
 }: CalendarViewProps) {
   const [selectedDate, setSelectedDate] = useState(() => toBakuDateStr(new Date()));
-  const [copied, setCopied] = useState(false);
+  const [copiedCal, setCopiedCal] = useState(false);
+  const [copiedSlots, setCopiedSlots] = useState(false);
 
   const clientsById = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
 
@@ -37,8 +39,8 @@ export function CalendarView({
       const dateStr = toBakuDateStr(d);
       days.push({
         dateStr,
-        dayNum: d.toLocaleDateString('az-AZ', { day: '2-digit' }),
-        weekDay: d.toLocaleDateString('az-AZ', { weekday: 'short' }),
+        dayNum: d.toLocaleDateString('az-AZ', { day: '2-digit', timeZone: 'Asia/Baku' }),
+        weekDay: d.toLocaleDateString('az-AZ', { weekday: 'short', timeZone: 'Asia/Baku' }),
       });
     }
     return days;
@@ -62,6 +64,11 @@ export function CalendarView({
       .sort((a, b) => new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime());
   }, [sessions, selectedDate]);
 
+  const availableSlots = useMemo(
+    () => getAvailableSlotsForDay(sessions, selectedDate, 45),
+    [sessions, selectedDate]
+  );
+
   const webcalUrl = useMemo(() => {
     if (typeof window === 'undefined') return '';
     const host = window.location.host;
@@ -72,8 +79,22 @@ export function CalendarView({
   const copyWebcal = async () => {
     if (!webcalUrl) return;
     await navigator.clipboard.writeText(webcalUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
+    setCopiedCal(true);
+    setTimeout(() => setCopiedCal(false), 2500);
+  };
+
+  const copyAvailableSlots = async () => {
+    if (availableSlots.length === 0) return;
+    const dateLabel = new Date(`${selectedDate}T12:00:00+04:00`).toLocaleDateString('az-AZ', {
+      day: 'numeric',
+      month: 'long',
+      weekday: 'long',
+      timeZone: 'Asia/Baku',
+    });
+    const text = `${dateLabel} üçün boş saatlarımız:\n${availableSlots.join(', ')}\nSizə hansı saat uyğundur?`;
+    await navigator.clipboard.writeText(text);
+    setCopiedSlots(true);
+    setTimeout(() => setCopiedSlots(false), 2500);
   };
 
   return (
@@ -110,8 +131,12 @@ export function CalendarView({
             onClick={copyWebcal}
             className="px-3 py-2 rounded-xl bg-[#F3EFE9] text-[#17201C] text-xs font-semibold flex items-center gap-1"
           >
-            {copied ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied ? 'Kopyalandı' : 'Link'}
+            {copiedCal ? (
+              <Check className="w-3.5 h-3.5 text-emerald-700" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            {copiedCal ? 'Kopyalandı' : 'Link'}
           </button>
           {webcalUrl && (
             <a
@@ -168,7 +193,7 @@ export function CalendarView({
       {/* Seçilmiş günün seansları */}
       <div className="space-y-2.5">
         {daySessions.length === 0 ? (
-          <div className="p-6 rounded-2xl bg-white border border-[#E8E2D9] text-center space-y-2">
+          <div className="p-5 rounded-2xl bg-white border border-[#E8E2D9] text-center space-y-2">
             <p className="text-sm text-[#646E68]">Bu tarixdə təyin olunmuş seans yoxdur.</p>
             <button
               type="button"
@@ -184,7 +209,11 @@ export function CalendarView({
             const start = new Date(session.scheduled_at);
             const end = new Date(start.getTime() + (session.duration_minutes || 45) * 60000);
             const fmt = (dt: Date) =>
-              dt.toLocaleTimeString('az-AZ', { hour: '2-digit', minute: '2-digit' });
+              dt.toLocaleTimeString('az-AZ', {
+                hour: '2-digit',
+                minute: '2-digit',
+                timeZone: 'Asia/Baku',
+              });
 
             return (
               <div
@@ -228,6 +257,52 @@ export function CalendarView({
           })
         )}
       </div>
+
+      {/* Boş Saatlar & WhatsApp üçün Kopyala */}
+      <section className="p-4 rounded-2xl bg-white border border-[#E8E2D9] space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-xs font-bold text-[#17201C] flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-[#B88655]" />
+              Boş Saatlar (10:00 – 18:30)
+            </h2>
+            <p className="text-[11px] text-[#646E68]">
+              Saata toxunub dərhal seans yazın və ya kopyalayın
+            </p>
+          </div>
+          {availableSlots.length > 0 && (
+            <button
+              type="button"
+              onClick={copyAvailableSlots}
+              className="px-3 py-1.5 rounded-xl bg-[#E9EFEA] text-[#1E2925] text-[11px] font-semibold flex items-center gap-1 shrink-0 min-block-size-0"
+            >
+              {copiedSlots ? (
+                <Check className="w-3.5 h-3.5 text-emerald-700" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copiedSlots ? 'Kopyalandı' : 'WhatsApp Kopyala'}
+            </button>
+          )}
+        </div>
+
+        {availableSlots.length === 0 ? (
+          <p className="text-xs text-[#646E68]">Bu gün üçün boş saat qalmayıb.</p>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {availableSlots.map((timeStr) => (
+              <button
+                key={timeStr}
+                type="button"
+                onClick={() => onOpenNewSessionOnDate(selectedDate, timeStr)}
+                className="px-2.5 py-1.5 rounded-xl bg-[#FAF8F5] border border-[#E8E2D9] font-mono text-xs font-semibold text-[#17201C] active:scale-95 transition min-block-size-0"
+              >
+                {timeStr}
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

@@ -37,20 +37,31 @@ interface SessionSheetProps {
   initialType?: SessionType;
   parentSessionId?: string | null;
   initialDateStr?: string | null;
+  initialTimeStr?: string | null;
+  editingSession?: Session | null;
   onSaved: (session: Session) => void;
 }
 
-function getDefaultLocalDatetime(initialDateStr?: string | null): string {
-  const baseDate = initialDateStr ? new Date(`${initialDateStr}T14:00:00`) : new Date();
-  if (!initialDateStr) {
-    baseDate.setMinutes(0, 0, 0);
-    baseDate.setHours(baseDate.getHours() + 1);
-  }
+function toLocalDatetimeInputFromDate(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return (
-    `${baseDate.getFullYear()}-${pad(baseDate.getMonth() + 1)}-${pad(baseDate.getDate())}` +
-    `T${pad(baseDate.getHours())}:${pad(baseDate.getMinutes())}`
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}`
   );
+}
+
+function getDefaultLocalDatetime(
+  initialDateStr?: string | null,
+  initialTimeStr?: string | null
+): string {
+  if (initialDateStr) {
+    const t = initialTimeStr || '14:00';
+    return `${initialDateStr}T${t}`;
+  }
+  const baseDate = new Date();
+  baseDate.setMinutes(0, 0, 0);
+  baseDate.setHours(baseDate.getHours() + 1);
+  return toLocalDatetimeInputFromDate(baseDate);
 }
 
 function SessionForm({
@@ -62,37 +73,62 @@ function SessionForm({
   initialType = 'main',
   parentSessionId = null,
   initialDateStr,
+  initialTimeStr,
+  editingSession = null,
   onSaved,
 }: Omit<SessionSheetProps, 'open'>) {
-  const initialLastParams = initialClientId
-    ? getLastLaserParamsForClient(sessions, initialClientId)
+  const isEditing = Boolean(editingSession);
+  const resolvedClientId = editingSession?.client_id || initialClientId || '';
+  const initialLastParams = resolvedClientId
+    ? getLastLaserParamsForClient(sessions, resolvedClientId)
     : null;
 
-  const [clientId, setClientId] = useState(initialClientId || '');
+  const [clientId, setClientId] = useState(resolvedClientId);
   const [clientSearch, setClientSearch] = useState('');
-  const [sessionType, setSessionType] = useState<SessionType>(initialType);
-  const [status, setStatus] = useState<SessionStatus>('scheduled');
+  const [sessionType, setSessionType] = useState<SessionType>(
+    editingSession?.session_type || initialType
+  );
+  const [status, setStatus] = useState<SessionStatus>(editingSession?.status || 'scheduled');
   const [scheduledLocal, setScheduledLocal] = useState(() =>
-    getDefaultLocalDatetime(initialDateStr)
+    editingSession
+      ? toLocalDatetimeInputFromDate(new Date(editingSession.scheduled_at))
+      : getDefaultLocalDatetime(initialDateStr, initialTimeStr)
   );
   const [durationMinutes, setDurationMinutes] = useState(
-    initialType === 'correction' ? 20 : 45
+    editingSession?.duration_minutes || (initialType === 'correction' ? 20 : 45)
   );
-  const [selectedZoneIds, setSelectedZoneIds] = useState<string[]>([]);
-  const [customPrice, setCustomPrice] = useState<string>('0');
-  const [priceManuallyEdited, setPriceManuallyEdited] = useState(false);
+  const [selectedZoneIds, setSelectedZoneIds] = useState<string[]>(() => {
+    if (!editingSession) return [];
+    return editingSession.zones
+      .map((sz) => sz.zone_id || zones.find((z) => z.name === sz.name)?.id || '')
+      .filter(Boolean);
+  });
+  const [customPrice, setCustomPrice] = useState<string>(
+    editingSession ? String(Number(editingSession.total_price)) : '0'
+  );
+  const [priceManuallyEdited, setPriceManuallyEdited] = useState(Boolean(editingSession));
 
   // Lazer parametrləri
-  const [laserParams, setLaserParams] = useState<LaserParams>(
-    initialLastParams ? { ...initialLastParams } : {}
+  const initialParams = editingSession?.laser_params || initialLastParams || {};
+  const [laserParams, setLaserParams] = useState<LaserParams>({ ...initialParams });
+  const [showParams, setShowParams] = useState<boolean>(
+    Boolean(
+      initialParams.power_j ||
+        initialParams.frequency_hz ||
+        initialParams.pulse_ms ||
+        initialParams.skin_type
+    )
   );
-  const [showParams, setShowParams] = useState<boolean>(Boolean(initialLastParams));
 
   // Xatırlatma seçimləri (istifadəçi özü təyin edir)
-  const [enableCorrectionReminders, setEnableCorrectionReminders] = useState<boolean>(true);
-  const [enablePreSessionReminder, setEnablePreSessionReminder] = useState<boolean>(false);
+  const [enableCorrectionReminders, setEnableCorrectionReminders] = useState<boolean>(
+    editingSession ? editingSession.enable_correction_reminders !== false : true
+  );
+  const [enablePreSessionReminder, setEnablePreSessionReminder] = useState<boolean>(
+    editingSession ? Boolean(editingSession.enable_pre_session_reminder) : false
+  );
 
-  const [notes, setNotes] = useState('');
+  const [notes, setNotes] = useState(editingSession?.notes || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -101,14 +137,14 @@ function SessionForm({
 
   const selectedZoneItems: SessionZoneItem[] = useMemo(() => {
     return selectedZoneIds
-      .map((id) => activeZones.find((z) => z.id === id))
+      .map((id) => activeZones.find((z) => z.id === id) || zones.find((z) => z.id === id))
       .filter((z): z is Zone => Boolean(z))
       .map((z) => ({
         zone_id: z.id,
         name: z.name,
         price: sessionType === 'correction' ? 0 : Number(z.default_price),
       }));
-  }, [selectedZoneIds, activeZones, sessionType]);
+  }, [selectedZoneIds, activeZones, zones, sessionType]);
 
   const calculatedPrice = useMemo(() => {
     if (sessionType === 'correction') return 0;
@@ -154,9 +190,10 @@ function SessionForm({
       sessions,
       clientsById,
       parsed.toISOString(),
-      durationMinutes
+      durationMinutes,
+      editingSession?.id
     );
-  }, [sessions, clientsById, scheduledLocal, durationMinutes, status]);
+  }, [sessions, clientsById, scheduledLocal, durationMinutes, status, editingSession]);
 
   const handleSelectClient = (id: string) => {
     setClientId(id);
@@ -187,8 +224,11 @@ function SessionForm({
     setSaving(true);
     setError('');
     try {
-      const res = await fetch('/api/sessions', {
-        method: 'POST',
+      const endpoint = editingSession ? `/api/sessions/${editingSession.id}` : '/api/sessions';
+      const method = editingSession ? 'PATCH' : 'POST';
+
+      const res = await fetch(endpoint, {
+        method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           client_id: clientId,
@@ -223,7 +263,7 @@ function SessionForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
-      {!initialClientId && (
+      {!initialClientId && !isEditing && (
         <div className="space-y-2">
           <label className="block text-[13px] font-semibold text-[#17201C]">
             Müştəri (M-kod, ad və ya nömrə)
@@ -295,8 +335,7 @@ function SessionForm({
         </div>
       )}
 
-      {/* Seans Sayğacı məlumatı (Müştəri əvvəldən seçilibsə) */}
-      {initialClientId && nextMainSessionNumber && (
+      {!isEditing && initialClientId && nextMainSessionNumber && (
         <div className="flex items-center justify-between px-3.5 py-2 rounded-2xl bg-[#E9EFEA]/70 text-xs text-[#1E2925]">
           <span>
             {sessionType === 'main'
@@ -309,35 +348,36 @@ function SessionForm({
         </div>
       )}
 
-      {/* Seans növü */}
-      <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#F3EFE9]">
-        <button
-          type="button"
-          onClick={() => {
-            setSessionType('main');
-            setPriceManuallyEdited(false);
-            setDurationMinutes(45);
-          }}
-          className={`py-2.5 rounded-xl text-sm font-semibold transition ${
-            sessionType === 'main' ? 'bg-[#1E2925] text-white shadow-sm' : 'text-[#646E68]'
-          }`}
-        >
-          Əsas Seans
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setSessionType('correction');
-            setPriceManuallyEdited(false);
-            setDurationMinutes(20);
-          }}
-          className={`py-2.5 rounded-xl text-sm font-semibold transition ${
-            sessionType === 'correction' ? 'bg-[#1E2925] text-white shadow-sm' : 'text-[#646E68]'
-          }`}
-        >
-          Pulsuz Korreksiya
-        </button>
-      </div>
+      {!isEditing && (
+        <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#F3EFE9]">
+          <button
+            type="button"
+            onClick={() => {
+              setSessionType('main');
+              setPriceManuallyEdited(false);
+              setDurationMinutes(45);
+            }}
+            className={`py-2.5 rounded-xl text-sm font-semibold transition ${
+              sessionType === 'main' ? 'bg-[#1E2925] text-white shadow-sm' : 'text-[#646E68]'
+            }`}
+          >
+            Əsas Seans
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSessionType('correction');
+              setPriceManuallyEdited(false);
+              setDurationMinutes(20);
+            }}
+            className={`py-2.5 rounded-xl text-sm font-semibold transition ${
+              sessionType === 'correction' ? 'bg-[#1E2925] text-white shadow-sm' : 'text-[#646E68]'
+            }`}
+          >
+            Pulsuz Korreksiya
+          </button>
+        </div>
+      )}
 
       {/* Nahiyələr */}
       <div className="space-y-2">
@@ -452,6 +492,7 @@ function SessionForm({
           >
             <option value="scheduled">Planlaşdırılıb (Təqvimə düşür)</option>
             <option value="completed">Tamamlandı</option>
+            {isEditing && <option value="cancelled">Ləğv edilib</option>}
           </select>
         </div>
       </div>
@@ -493,7 +534,7 @@ function SessionForm({
 
         {showParams && (
           <div className="px-3.5 pb-3.5 pt-1 border-t border-[#F3EFE9] space-y-2.5">
-            {previousClientParams && (
+            {previousClientParams && !isEditing && (
               <div className="flex items-center justify-between text-[11px] bg-[#FAF8F5] px-2.5 py-1.5 rounded-xl">
                 <span className="text-[#646E68]">
                   Ötən seans: <strong>{formatLaserParams(previousClientParams).join(' · ')}</strong>
@@ -579,7 +620,7 @@ function SessionForm({
         )}
       </div>
 
-      {/* Xatırlatma Seçimləri (İstifadəçinin öz seçimi) */}
+      {/* Xatırlatma Seçimləri */}
       <div className="p-3.5 rounded-2xl bg-white border border-[#E8E2D9] space-y-2.5">
         <p className="text-xs font-bold text-[#17201C] flex items-center gap-1.5">
           <Bell className="w-3.5 h-3.5 text-[#B88655]" />
@@ -653,6 +694,8 @@ function SessionForm({
           ? 'Yadda saxlanılır...'
           : conflicts.length > 0
           ? 'Toqquşmaya baxmayaraq Saxla'
+          : isEditing
+          ? 'Dəyişiklikləri Saxla'
           : 'Seansı Yadda Saxla'}
       </button>
     </form>
@@ -660,12 +703,13 @@ function SessionForm({
 }
 
 export function SessionSheet(props: SessionSheetProps) {
-  const initialClient = props.clients.find((c) => c.id === props.initialClientId);
+  const targetClientId = props.editingSession?.client_id || props.initialClientId;
+  const initialClient = props.clients.find((c) => c.id === targetClientId);
   return (
     <BottomSheet
       open={props.open}
       onClose={props.onClose}
-      title="Yeni Seans"
+      title={props.editingSession ? 'Seansı Redaktə Et' : 'Yeni Seans'}
       subtitle={
         initialClient
           ? `${initialClient.code} ${initialClient.full_name}`.trim()
@@ -674,7 +718,7 @@ export function SessionSheet(props: SessionSheetProps) {
     >
       {props.open && (
         <SessionForm
-          key={`${props.initialClientId || ''}-${props.initialType || 'main'}-${props.initialDateStr || ''}`}
+          key={`${props.editingSession?.id || 'new'}-${props.initialClientId || ''}-${props.initialType || 'main'}-${props.initialDateStr || ''}-${props.initialTimeStr || ''}`}
           clients={props.clients}
           sessions={props.sessions}
           zones={props.zones}
@@ -682,6 +726,8 @@ export function SessionSheet(props: SessionSheetProps) {
           initialType={props.initialType}
           parentSessionId={props.parentSessionId}
           initialDateStr={props.initialDateStr}
+          initialTimeStr={props.initialTimeStr}
+          editingSession={props.editingSession}
           onClose={props.onClose}
           onSaved={props.onSaved}
         />

@@ -101,3 +101,51 @@ export function getLastLaserParamsForClient(
     .sort((a, b) => new Date(b.scheduled_at).getTime() - new Date(a.scheduled_at).getTime());
   return sorted[0]?.laser_params || null;
 }
+
+/**
+ * Mövcud müştərilər arasından ən böyük M-nömrəsini tapıb növbəti kodu təklif edir (məs: M1121).
+ */
+export function suggestNextClientCode(clients: Client[]): string {
+  let maxNum = 1000;
+  for (const c of clients) {
+    const match = c.code.match(/^M(\d+)/i);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `M${maxNum + 1}`;
+}
+
+/**
+ * Seçilən gün (YYYY-MM-DD, Bakı vaxtı) üçün iş saatları (10:00–19:00) daxilində boş saatları tapır.
+ */
+export function getAvailableSlotsForDay(
+  sessions: Session[],
+  dateStr: string,
+  slotDurationMinutes: number = 45
+): string[] {
+  const slots: string[] = [];
+  const activeDaySessions = sessions.filter((s) => s.status !== 'cancelled');
+
+  for (let hour = 10; hour <= 18; hour++) {
+    for (const min of [0, 30]) {
+      const hh = String(hour).padStart(2, '0');
+      const mm = String(min).padStart(2, '0');
+      const slotIso = `${dateStr}T${hh}:${mm}:00+04:00`;
+      const slotStart = new Date(slotIso).getTime();
+      const slotEnd = slotStart + slotDurationMinutes * 60000;
+
+      const overlaps = activeDaySessions.some((s) => {
+        const sStart = new Date(s.scheduled_at).getTime();
+        const sEnd = sStart + (s.duration_minutes || 45) * 60000;
+        return slotStart < sEnd && slotEnd > sStart;
+      });
+
+      if (!overlaps) {
+        slots.push(`${hh}:${mm}`);
+      }
+    }
+  }
+  return slots;
+}

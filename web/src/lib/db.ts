@@ -618,6 +618,19 @@ export const db = {
     return data;
   },
 
+  async deleteClient(id: string): Promise<void> {
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      data.clients = data.clients.filter((c) => c.id !== id);
+      data.sessions = data.sessions.filter((s) => s.client_id !== id);
+      data.whatsapp_jobs = data.whatsapp_jobs.filter((j) => j.client_id !== id);
+      writeLocalDb(data);
+      return;
+    }
+    const { error } = await getSupabase().from('clients').delete().eq('id', id);
+    if (error) throw new Error(error.message);
+  },
+
   async listZones(): Promise<Zone[]> {
     if (!isSupabaseConfigured()) {
       return [...readLocalDb().zones].sort((a, b) => a.sort_order - b.sort_order);
@@ -1030,6 +1043,26 @@ export const db = {
             : j
         );
       }
+      if (patch.scheduled_at && patch.status !== 'cancelled') {
+        const hour = data.settings.reminder_send_hour ?? 10;
+        const dayBeforeMs = new Date(nextScheduled).getTime() - 24 * 60 * 60 * 1000;
+        data.whatsapp_jobs = data.whatsapp_jobs.map((j) => {
+          if (j.session_id !== id || j.status !== 'pending') return j;
+          if (j.kind === 'reminder_day10') {
+            return { ...j, scheduled_for: addDaysIso(nextScheduled, 10, hour) };
+          }
+          if (j.kind === 'reminder_day13') {
+            return { ...j, scheduled_for: addDaysIso(nextScheduled, 13, hour) };
+          }
+          if (j.kind === 'reminder_pre_session') {
+            return {
+              ...j,
+              scheduled_for: new Date(Math.max(Date.now(), dayBeforeMs)).toISOString(),
+            };
+          }
+          return j;
+        });
+      }
       writeLocalDb(data);
       return data.sessions[idx];
     }
@@ -1042,6 +1075,7 @@ export const db = {
       ...patch,
       updated_at: new Date().toISOString(),
     };
+    const nextScheduled = patch.scheduled_at ?? existing.scheduled_at;
     if (patch.scheduled_at && existing.session_type === 'main') {
       updatePayload.correction_deadline = addDaysIso(patch.scheduled_at, 14);
     }
@@ -1068,6 +1102,40 @@ export const db = {
         .eq('session_id', id)
         .in('kind', ['reminder_day10', 'reminder_day13'])
         .eq('status', 'pending');
+    } else if (patch.enable_correction_reminders === true && existing.session_type === 'main') {
+      const [{ data: existingJobs }, client, settings] = await Promise.all([
+        sb
+          .from('whatsapp_jobs')
+          .select('id, kind, status')
+          .eq('session_id', id)
+          .in('kind', ['reminder_day10', 'reminder_day13'])
+          .in('status', ['pending', 'queued', 'sent']),
+        this.getClient(existing.client_id),
+        this.getSettings(),
+      ]);
+      if (client && (!existingJobs || existingJobs.length === 0)) {
+        const hour = settings.reminder_send_hour ?? 10;
+        await sb.from('whatsapp_jobs').insert([
+          {
+            client_id: client.id,
+            session_id: id,
+            kind: 'reminder_day10',
+            phone: client.phone,
+            message_text: renderMessageTemplate(settings.day10_template, client),
+            scheduled_for: addDaysIso(nextScheduled, 10, hour),
+            status: 'pending',
+          },
+          {
+            client_id: client.id,
+            session_id: id,
+            kind: 'reminder_day13',
+            phone: client.phone,
+            message_text: renderMessageTemplate(settings.day13_template, client),
+            scheduled_for: addDaysIso(nextScheduled, 13, hour),
+            status: 'pending',
+          },
+        ]);
+      }
     }
     if (patch.enable_pre_session_reminder === false) {
       await sb
@@ -1077,7 +1145,46 @@ export const db = {
         .eq('kind', 'reminder_pre_session')
         .eq('status', 'pending');
     }
+    if (patch.scheduled_at && patch.status !== 'cancelled') {
+      const settings = await this.getSettings();
+      const hour = settings.reminder_send_hour ?? 10;
+      const dayBeforeMs = new Date(nextScheduled).getTime() - 24 * 60 * 60 * 1000;
+      await Promise.all([
+        sb
+          .from('whatsapp_jobs')
+          .update({ scheduled_for: addDaysIso(nextScheduled, 10, hour) })
+          .eq('session_id', id)
+          .eq('kind', 'reminder_day10')
+          .eq('status', 'pending'),
+        sb
+          .from('whatsapp_jobs')
+          .update({ scheduled_for: addDaysIso(nextScheduled, 13, hour) })
+          .eq('session_id', id)
+          .eq('kind', 'reminder_day13')
+          .eq('status', 'pending'),
+        sb
+          .from('whatsapp_jobs')
+          .update({ scheduled_for: new Date(Math.max(Date.now(), dayBeforeMs)).toISOString() })
+          .eq('session_id', id)
+          .eq('kind', 'reminder_pre_session')
+          .eq('status', 'pending'),
+      ]);
+    }
     return data;
+  },
+
+  async deleteSession(id: string): Promise<void> {
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      data.sessions = data.sessions.filter((s) => s.id !== id);
+      data.whatsapp_jobs = data.whatsapp_jobs.filter((j) => j.session_id !== id);
+      writeLocalDb(data);
+      return;
+    }
+    const sb = getSupabase();
+    await sb.from('whatsapp_jobs').delete().eq('session_id', id);
+    const { error } = await sb.from('sessions').delete().eq('id', id);
+    if (error) throw new Error(error.message);
   },
 
   async listWhatsappJobs(): Promise<WhatsappJob[]> {

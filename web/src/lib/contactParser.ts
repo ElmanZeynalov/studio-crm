@@ -28,6 +28,36 @@ export function splitCodeAndName(rawName: string): { code: string; fullName: str
   };
 }
 
+function decodeQuotedPrintableUtf8(input: string): string {
+  const bytes: number[] = [];
+  for (let i = 0; i < input.length; i++) {
+    if (input[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(input.slice(i + 1, i + 3))) {
+      bytes.push(parseInt(input.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      const encoded = new TextEncoder().encode(input[i]);
+      for (const b of encoded) bytes.push(b);
+    }
+  }
+  return new TextDecoder('utf-8').decode(new Uint8Array(bytes));
+}
+
+function extractVcardPropertyValue(line: string): string {
+  const colonIdx = line.indexOf(':');
+  if (colonIdx === -1) return '';
+  const meta = line.slice(0, colonIdx).toUpperCase();
+  let val = line.slice(colonIdx + 1).trim();
+  if (meta.includes('QUOTED-PRINTABLE')) {
+    val = decodeQuotedPrintableUtf8(val);
+  }
+  return val
+    .replace(/\\n/gi, ' ')
+    .replace(/\\,/g, ',')
+    .replace(/\\;/g, ';')
+    .replace(/\\\\/g, '\\')
+    .trim();
+}
+
 export interface ParsedVcfContact {
   code: string;
   fullName: string;
@@ -35,7 +65,11 @@ export interface ParsedVcfContact {
 }
 
 export function parseVcfContacts(vcfText: string): ParsedVcfContact[] {
-  const unfolded = vcfText.replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '');
+  const unfolded = vcfText
+    .replace(/=\r\n/g, '')
+    .replace(/=\n/g, '')
+    .replace(/\r\n[ \t]/g, '')
+    .replace(/\n[ \t]/g, '');
   const cards = unfolded.split(/BEGIN:VCARD/i).slice(1);
   const results: ParsedVcfContact[] = [];
 
@@ -47,12 +81,12 @@ export function parseVcfContacts(vcfText: string): ParsedVcfContact[] {
 
     for (const line of lines) {
       if (/^FN[:;]/i.test(line)) {
-        fn = line.split(':').slice(1).join(':').trim();
+        fn = extractVcardPropertyValue(line);
       } else if (/^N[:;]/i.test(line)) {
-        const parts = line.split(':').slice(1).join(':').split(';');
+        const parts = extractVcardPropertyValue(line).split(';');
         nField = [parts[1], parts[0]].filter(Boolean).join(' ').trim();
       } else if (!tel && /^TEL[:;]/i.test(line)) {
-        tel = line.split(':').slice(1).join(':').trim();
+        tel = extractVcardPropertyValue(line);
       }
     }
 

@@ -7,6 +7,7 @@ import {
   Calendar,
   Home,
   MessageSquare,
+  RefreshCw,
   Settings,
   Users,
 } from 'lucide-react';
@@ -66,7 +67,10 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
     type?: SessionType;
     parentSessionId?: string | null;
     dateStr?: string | null;
+    timeStr?: string | null;
+    editingSession?: Session | null;
   }>({ open: false });
+  const [refreshing, setRefreshing] = useState(false);
 
   const loadBootstrap = useCallback(async () => {
     try {
@@ -117,6 +121,27 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
       active = false;
     };
   }, [authenticated]);
+
+  // iPhone-da WhatsApp / Kontaktlardan app-a qayıdanda avtomatik yenilə
+  useEffect(() => {
+    if (!authenticated) return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void loadBootstrap();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [authenticated, loadBootstrap]);
+
+  const handleManualRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await loadBootstrap();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const selectedClient = useMemo(
     () => data?.clients.find((c) => c.id === selectedClientId) || null,
@@ -215,25 +240,35 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
           </div>
         )}
 
-        <button
-          type="button"
-          aria-label="Ayarlar"
-          onClick={() => {
-            if (activeTab === 'settings') {
-              setActiveTab(previousTab === 'settings' ? 'today' : previousTab);
-            } else {
-              setPreviousTab(activeTab);
-              setActiveTab('settings');
-            }
-          }}
-          className={`w-9 h-9 rounded-full flex items-center justify-center border transition min-block-size-0 min-inline-size-0 ${
-            activeTab === 'settings'
-              ? 'bg-[#1E2925] text-[#E8C7A1] border-[#1E2925]'
-              : 'bg-white text-[#17201C] border-[#E8E2D9]'
-          }`}
-        >
-          <Settings className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-label="Yenilə"
+            onClick={() => void handleManualRefresh()}
+            className="w-9 h-9 rounded-full flex items-center justify-center border bg-white text-[#17201C] border-[#E8E2D9] min-block-size-0 min-inline-size-0 active:scale-95 transition"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            aria-label="Ayarlar"
+            onClick={() => {
+              if (activeTab === 'settings') {
+                setActiveTab(previousTab === 'settings' ? 'today' : previousTab);
+              } else {
+                setPreviousTab(activeTab);
+                setActiveTab('settings');
+              }
+            }}
+            className={`w-9 h-9 rounded-full flex items-center justify-center border transition min-block-size-0 min-inline-size-0 ${
+              activeTab === 'settings'
+                ? 'bg-[#1E2925] text-[#E8C7A1] border-[#1E2925]'
+                : 'bg-white text-[#17201C] border-[#E8E2D9]'
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
       </header>
 
       {/* Əsas Məzmun */}
@@ -270,8 +305,8 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
               sessions={data.sessions}
               settings={data.settings}
               onSelectClient={(c) => setSelectedClientId(c.id)}
-              onOpenNewSessionOnDate={(dateStr) =>
-                setSessionSheetConfig({ open: true, type: 'main', dateStr })
+              onOpenNewSessionOnDate={(dateStr, timeStr) =>
+                setSessionSheetConfig({ open: true, type: 'main', dateStr, timeStr })
               }
             />
           )}
@@ -370,7 +405,19 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
         open={Boolean(selectedClient)}
         onClose={() => setSelectedClientId(null)}
         onClientUpdated={() => void loadBootstrap()}
+        onClientDeleted={() => {
+          setSelectedClientId(null);
+          void loadBootstrap();
+        }}
         onSessionUpdated={() => void loadBootstrap()}
+        onOpenEditSession={(session) => {
+          setSelectedClientId(null);
+          setSessionSheetConfig({
+            open: true,
+            clientId: session.client_id,
+            editingSession: session,
+          });
+        }}
         onOpenNewSession={({ clientId, type, parentSessionId }) => {
           setSessionSheetConfig({
             open: true,
@@ -391,11 +438,14 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
         initialType={sessionSheetConfig.type}
         parentSessionId={sessionSheetConfig.parentSessionId}
         initialDateStr={sessionSheetConfig.dateStr}
+        initialTimeStr={sessionSheetConfig.timeStr}
+        editingSession={sessionSheetConfig.editingSession}
         onSaved={() => void loadBootstrap()}
       />
 
       <NewClientSheet
         open={newClientOpen}
+        clients={data.clients}
         onClose={() => setNewClientOpen(false)}
         onCreated={(client) => {
           void loadBootstrap();

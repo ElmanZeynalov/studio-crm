@@ -45,9 +45,17 @@ p, li {
   text-wrap: pretty;
 }
 
-/* Touch target sizing on mobile */
+/* Touch target sizing & prevent iOS Safari auto-zoom (< 16px inputs) */
 :where(button, select, input:not([type="checkbox"], [type="radio"]), textarea, [role="button"], nav a) {
   min-block-size: var(--target-size);
+}
+
+@media (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"]),
+  select,
+  textarea {
+    font-size: max(16px, 1rem);
+  }
 }
 
 /* Native <dialog> scroll containment & iOS bottom-sheet motion */

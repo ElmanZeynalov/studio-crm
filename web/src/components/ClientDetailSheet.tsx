@@ -12,6 +12,7 @@ import {
   Plus,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
@@ -27,7 +28,9 @@ interface ClientDetailSheetProps {
   open: boolean;
   onClose: () => void;
   onClientUpdated: (client: Client) => void;
+  onClientDeleted: () => void;
   onSessionUpdated: (session: Session) => void;
+  onOpenEditSession: (session: Session) => void;
   onOpenNewSession: (opts: {
     clientId: string;
     type: SessionType;
@@ -43,6 +46,7 @@ function formatAzDateTime(iso: string): string {
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    timeZone: 'Asia/Baku',
   });
 }
 
@@ -51,10 +55,14 @@ function ClientDetailContent({
   sessions,
   onClose,
   onClientUpdated,
+  onClientDeleted,
   onSessionUpdated,
+  onOpenEditSession,
   onOpenNewSession,
 }: Omit<ClientDetailSheetProps, 'open'> & { client: Client }) {
   const [editing, setEditing] = useState(false);
+  const [confirmDeleteClient, setConfirmDeleteClient] = useState(false);
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
   const [code, setCode] = useState(client.code);
   const [fullName, setFullName] = useState(client.full_name);
   const [phone, setPhone] = useState(client.phone);
@@ -63,7 +71,6 @@ function ClientDetailContent({
   const [saveMessage, setSaveMessage] = useState('');
   const [error, setError] = useState('');
 
-  // Seans üzərində lazer parametrlərini redaktə etmək üçün
   const [editingParamsSessionId, setEditingParamsSessionId] = useState<string | null>(null);
   const [paramsDraft, setParamsDraft] = useState<LaserParams>({});
 
@@ -134,6 +141,13 @@ function ClientDetailContent({
     }
   };
 
+  const handleDeleteClient = async () => {
+    const res = await fetch(`/api/clients/${client.id}`, { method: 'DELETE' });
+    if (res.ok) {
+      onClientDeleted();
+    }
+  };
+
   const patchSession = async (sessionId: string, body: Record<string, unknown>) => {
     const res = await fetch(`/api/sessions/${sessionId}`, {
       method: 'PATCH',
@@ -143,6 +157,14 @@ function ClientDetailContent({
     if (res.ok) {
       const data = await res.json();
       onSessionUpdated(data.session);
+    }
+  };
+
+  const deleteSession = async (sessionId: string) => {
+    const res = await fetch(`/api/sessions/${sessionId}`, { method: 'DELETE' });
+    if (res.ok) {
+      setConfirmDeleteSessionId(null);
+      onClientUpdated(client);
     }
   };
 
@@ -261,6 +283,40 @@ function ClientDetailContent({
           >
             {saving ? 'Saxlanılır...' : 'Dəyişikliyi Saxla və Telefona Göndər'}
           </button>
+
+          <div className="pt-2 border-t border-[#F3EFE9]">
+            {confirmDeleteClient ? (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-rose-700 font-medium">
+                  Müştəri və seansları silinsin?
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteClient(false)}
+                    className="px-3 py-1.5 rounded-lg bg-[#F3EFE9] text-xs font-semibold min-block-size-0"
+                  >
+                    Xeyr
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteClient()}
+                    className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold min-block-size-0"
+                  >
+                    Bəli, Sil
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteClient(true)}
+                className="text-xs font-semibold text-rose-600 flex items-center gap-1 min-block-size-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Müştərini sil
+              </button>
+            )}
+          </div>
         </form>
       )}
 
@@ -392,32 +448,41 @@ function ClientDetailContent({
                     </div>
                   </div>
 
-                  {/* Xatırlatma & Lazer Parametrləri idarəetmə sətri */}
-                  {s.status !== 'cancelled' && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5 pt-2 border-t border-[#F3EFE9]">
-                      <div className="flex items-center gap-1.5">
-                        {s.session_type === 'main' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void patchSession(s.id, {
-                                enable_correction_reminders: !remindersEnabled,
-                              })
-                            }
-                            className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 min-block-size-0 ${
-                              remindersEnabled
-                                ? 'bg-[#E9EFEA] text-[#1E2925]'
-                                : 'bg-[#F3EFE9] text-[#646E68]'
-                            }`}
-                          >
-                            {remindersEnabled ? (
-                              <Bell className="w-3 h-3" />
-                            ) : (
-                              <BellOff className="w-3 h-3" />
-                            )}
-                            {remindersEnabled ? 'Xatırlatma: Aktiv' : 'Xatırlatma: Bağlı'}
-                          </button>
-                        )}
+                  {/* Redaktə, Xatırlatma, Lazer Parametrləri & Silmə */}
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 mt-2.5 pt-2 border-t border-[#F3EFE9]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenEditSession(s)}
+                        className="px-2 py-1 rounded-lg bg-[#FAF8F5] border border-[#E8E2D9] text-[11px] font-semibold text-[#17201C] flex items-center gap-1 min-block-size-0"
+                      >
+                        <Edit3 className="w-3 h-3" /> Saat/Redaktə
+                      </button>
+
+                      {s.status !== 'cancelled' && s.session_type === 'main' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void patchSession(s.id, {
+                              enable_correction_reminders: !remindersEnabled,
+                            })
+                          }
+                          className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 min-block-size-0 ${
+                            remindersEnabled
+                              ? 'bg-[#E9EFEA] text-[#1E2925]'
+                              : 'bg-[#F3EFE9] text-[#646E68]'
+                          }`}
+                        >
+                          {remindersEnabled ? (
+                            <Bell className="w-3 h-3" />
+                          ) : (
+                            <BellOff className="w-3 h-3" />
+                          )}
+                          {remindersEnabled ? 'Xatırlatma' : 'Bağlı'}
+                        </button>
+                      )}
+
+                      {s.status !== 'cancelled' && (
                         <button
                           type="button"
                           onClick={() => {
@@ -430,11 +495,39 @@ function ClientDetailContent({
                           }}
                           className="px-2 py-1 rounded-lg bg-[#FAF8F5] border border-[#E8E2D9] text-[11px] font-semibold text-[#646E68] flex items-center gap-1 min-block-size-0"
                         >
-                          <SlidersHorizontal className="w-3 h-3" /> Parametrlər
+                          <SlidersHorizontal className="w-3 h-3" /> J/Hz
+                        </button>
+                      )}
+                    </div>
+
+                    {confirmDeleteSessionId === s.id ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteSessionId(null)}
+                          className="px-2 py-1 rounded-lg bg-[#F3EFE9] text-[11px] font-semibold min-block-size-0"
+                        >
+                          Xeyr
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void deleteSession(s.id)}
+                          className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-semibold min-block-size-0"
+                        >
+                          Sil
                         </button>
                       </div>
-                    </div>
-                  )}
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label="Seansı sil"
+                        onClick={() => setConfirmDeleteSessionId(s.id)}
+                        className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 min-block-size-0 min-inline-size-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
 
                   {isEditingParams && (
                     <div className="mt-2.5 p-2.5 rounded-xl bg-[#FAF8F5] border border-[#E8E2D9] space-y-2">
@@ -544,7 +637,9 @@ export function ClientDetailSheet(props: ClientDetailSheetProps) {
         sessions={props.sessions}
         onClose={props.onClose}
         onClientUpdated={props.onClientUpdated}
+        onClientDeleted={props.onClientDeleted}
         onSessionUpdated={props.onSessionUpdated}
+        onOpenEditSession={props.onOpenEditSession}
         onOpenNewSession={props.onOpenNewSession}
       />
     </BottomSheet>
