@@ -18,18 +18,33 @@ import {
 import { addDaysIso } from './correction';
 import { normalizePhone } from './contactParser';
 
+function resolveSupabaseCreds(): { url: string; key: string } {
+  const url =
+    process.env.SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    process.env.STORAGE_SUPABASE_URL ||
+    process.env.CRM_SUPABASE_URL ||
+    '';
+  const key =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.STORAGE_SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.CRM_SUPABASE_SERVICE_ROLE_KEY ||
+    '';
+  return { url: url.trim(), key: key.trim() };
+}
+
 export function isSupabaseConfigured(): boolean {
-  return Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const { url, key } = resolveSupabaseCreds();
+  return Boolean(url && key);
 }
 
 let cachedSupabase: SupabaseClient | null = null;
 function getSupabase(): SupabaseClient {
   if (!cachedSupabase) {
-    cachedSupabase = createClient(
-      process.env.SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!,
-      { auth: { persistSession: false, autoRefreshToken: false } }
-    );
+    const { url, key } = resolveSupabaseCreds();
+    cachedSupabase = createClient(url, key, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
   }
   return cachedSupabase;
 }
@@ -339,6 +354,11 @@ function createSeedData(): LocalDbShape {
 }
 
 function readLocalDb(): LocalDbShape {
+  if (process.env.VERCEL) {
+    throw new Error(
+      'Vercel-də SUPABASE_URL və SUPABASE_SERVICE_ROLE_KEY təyin edilməyib (Settings → Environment Variables).'
+    );
+  }
   try {
     if (fs.existsSync(LOCAL_DB_PATH)) {
       const raw = fs.readFileSync(LOCAL_DB_PATH, 'utf-8');

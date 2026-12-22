@@ -80,7 +80,8 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
         return;
       }
       if (!res.ok) {
-        throw new Error('Məlumatlar yüklənmədi');
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.error || 'Məlumatlar yüklənmədi');
       }
       const json = (await res.json()) as BootstrapResponse;
       setData(json);
@@ -102,7 +103,10 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
           setAuthenticated(false);
           return;
         }
-        if (!res.ok) throw new Error('Məlumatlar yüklənmədi');
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody.error || 'Məlumatlar yüklənmədi');
+        }
         const json = (await res.json()) as BootstrapResponse;
         if (active) {
           setData(json);
