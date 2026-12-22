@@ -9,9 +9,10 @@ import { Client, Session } from '@/lib/types';
 interface ClientsViewProps {
   clients: Client[];
   sessions: Session[];
-  gatewayConfigured: boolean;
+  icloudConfigured: boolean;
   onSelectClient: (client: Client) => void;
   onOpenNewClient: () => void;
+  onOpenSettings: () => void;
   onRefreshAll: () => Promise<void>;
 }
 
@@ -20,9 +21,10 @@ type FilterMode = 'all' | 'active' | 'reminders' | 'expired';
 export function ClientsView({
   clients,
   sessions,
-  gatewayConfigured,
+  icloudConfigured,
   onSelectClient,
   onOpenNewClient,
+  onOpenSettings,
   onRefreshAll,
 }: ClientsViewProps) {
   const [query, setQuery] = useState('');
@@ -128,7 +130,7 @@ export function ClientsView({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {gatewayConfigured && (
+          {icloudConfigured && (
             <button
               type="button"
               disabled={syncing}
@@ -163,6 +165,22 @@ export function ClientsView({
           </button>
         </div>
       </div>
+
+      {!icloudConfigured && (
+        <div className="p-3.5 rounded-2xl bg-[#FBF4EB] border border-[#EED9BF] flex items-center justify-between gap-2 text-xs text-[#8E6234]">
+          <span>
+            iPhone kontaktlarının avtomatik gəlməsi üçün <strong>iCloud Sinxron</strong> qoşun və
+            ya <strong>.vcf</strong> yükləyin.
+          </span>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="px-3 py-1.5 rounded-xl bg-[#1E2925] text-white font-semibold shrink-0 min-block-size-0"
+          >
+            Qoş
+          </button>
+        </div>
+      )}
 
       {syncNotice && (
         <div className="p-3 rounded-2xl bg-[#E9EFEA] text-[#1E2925] text-xs font-medium border border-[#CFE0D4]">

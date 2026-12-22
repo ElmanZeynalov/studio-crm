@@ -404,6 +404,36 @@ export const db = {
     };
   },
 
+  async getIcloudCredentials(): Promise<{ appleId: string | null; appPassword: string | null }> {
+    if (!isSupabaseConfigured()) {
+      const s = readLocalDb().settings;
+      return {
+        appleId: s.icloud_apple_id || null,
+        appPassword: s.icloud_app_password || null,
+      };
+    }
+    const { data } = await getSupabase()
+      .from('app_settings')
+      .select('icloud_apple_id, icloud_app_password')
+      .eq('id', 1)
+      .maybeSingle();
+    return {
+      appleId: data?.icloud_apple_id || null,
+      appPassword: data?.icloud_app_password || null,
+    };
+  },
+
+  async touchIcloudSyncAt(): Promise<void> {
+    const now = new Date().toISOString();
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      data.settings.icloud_last_sync_at = now;
+      writeLocalDb(data);
+      return;
+    }
+    await getSupabase().from('app_settings').update({ icloud_last_sync_at: now }).eq('id', 1);
+  },
+
   async updateSettings(
     patch: Partial<AppSettings> & { icloud_app_password?: string | null }
   ): Promise<AppSettings> {
@@ -539,6 +569,146 @@ export const db = {
       .single();
     if (error) throw new Error(error.message);
     return { client: created, created: true };
+  },
+
+  async syncPulledIcloudContact(input: {
+    code: string;
+    fullName: string;
+    phone: string;
+    href: string;
+    etag: string | null;
+  }): Promise<'inserted' | 'updated' | 'linked' | 'skipped'> {
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      const idx = data.clients.findIndex(
+        (c) => c.code.toUpperCase() === input.code.toUpperCase() || c.icloud_href === input.href
+      );
+      const now = new Date().toISOString();
+      if (idx >= 0) {
+        const existing = data.clients[idx];
+        if (existing.pending_contact_push) {
+          if (!existing.icloud_href) {
+            data.clients[idx] = { ...existing, icloud_href: input.href, icloud_etag: input.etag };
+            writeLocalDb(data);
+            return 'linked';
+          }
+          return 'skipped';
+        }
+        if (existing.icloud_etag !== input.etag) {
+          data.clients[idx] = {
+            ...existing,
+            code: input.code,
+            full_name: input.fullName,
+            phone: input.phone,
+            icloud_href: input.href,
+            icloud_etag: input.etag,
+            updated_at: now,
+          };
+          writeLocalDb(data);
+          return 'updated';
+        }
+        return 'skipped';
+      }
+      data.clients.push({
+        id: crypto.randomUUID(),
+        code: input.code,
+        full_name: input.fullName,
+        phone: input.phone,
+        notes: '',
+        icloud_href: input.href,
+        icloud_etag: input.etag,
+        pending_contact_push: false,
+        created_at: now,
+        updated_at: now,
+      });
+      writeLocalDb(data);
+      return 'inserted';
+    }
+
+    const sb = getSupabase();
+    const { data: existing } = await sb
+      .from('clients')
+      .select('id, pending_contact_push, icloud_etag, icloud_href')
+      .or(`code.ilike."${input.code}",icloud_href.eq."${input.href}"`)
+      .maybeSingle();
+
+    if (existing?.pending_contact_push) {
+      if (!existing.icloud_href) {
+        await sb
+          .from('clients')
+          .update({ icloud_href: input.href, icloud_etag: input.etag })
+          .eq('id', existing.id);
+        return 'linked';
+      }
+      return 'skipped';
+    }
+
+    if (existing) {
+      if (existing.icloud_etag !== input.etag) {
+        await sb
+          .from('clients')
+          .update({
+            code: input.code,
+            full_name: input.fullName,
+            phone: input.phone,
+            icloud_href: input.href,
+            icloud_etag: input.etag,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', existing.id);
+        return 'updated';
+      }
+      return 'skipped';
+    }
+
+    await sb.from('clients').insert({
+      code: input.code,
+      full_name: input.fullName,
+      phone: input.phone,
+      icloud_href: input.href,
+      icloud_etag: input.etag,
+      pending_contact_push: false,
+    });
+    return 'inserted';
+  },
+
+  async listPendingPushClients(): Promise<Client[]> {
+    if (!isSupabaseConfigured()) {
+      return readLocalDb().clients.filter((c) => c.pending_contact_push);
+    }
+    const { data } = await getSupabase()
+      .from('clients')
+      .select('*')
+      .eq('pending_contact_push', true);
+    return data || [];
+  },
+
+  async markClientIcloudPushed(id: string, href: string, etag: string | null): Promise<void> {
+    const now = new Date().toISOString();
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      const idx = data.clients.findIndex((c) => c.id === id);
+      if (idx >= 0) {
+        data.clients[idx] = {
+          ...data.clients[idx],
+          icloud_href: href,
+          icloud_etag: etag,
+          pending_contact_push: false,
+          updated_at: now,
+        };
+        writeLocalDb(data);
+      }
+      return;
+    }
+    await getSupabase()
+      .from('clients')
+      .update({
+        icloud_href: href,
+        icloud_etag: etag,
+        pending_contact_push: false,
+        updated_at: now,
+      })
+      .eq('id', id);
   },
 
   async createClient(input: {

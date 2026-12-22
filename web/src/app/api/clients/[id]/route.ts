@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAuthenticated } from '@/lib/auth';
 import { db } from '@/lib/db';
-import { callGateway, isGatewayConfigured } from '@/lib/gateway';
+import { syncIcloudContactsDirect } from '@/lib/icloud';
 
 export async function PATCH(
   req: NextRequest,
@@ -29,9 +29,11 @@ export async function PATCH(
     });
 
     let icloudSynced = false;
-    if (isGatewayConfigured()) {
-      const gw = await callGateway('/sync/icloud', { method: 'POST' });
-      icloudSynced = gw.ok;
+    try {
+      const syncRes = await syncIcloudContactsDirect();
+      icloudSynced = !syncRes.skipped && syncRes.pushed > 0;
+    } catch {
+      // Xəta olsa belə bazada saxlanılıb və pending_contact_push = true qalır
     }
 
     return NextResponse.json({ client, icloudSynced });

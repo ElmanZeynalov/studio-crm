@@ -28,6 +28,7 @@ export function CalendarView({
   const [selectedDate, setSelectedDate] = useState(() => toBakuDateStr(new Date()));
   const [copiedCal, setCopiedCal] = useState(false);
   const [copiedSlots, setCopiedSlots] = useState(false);
+  const [showCalHelp, setShowCalHelp] = useState(false);
 
   const clientsById = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
 
@@ -69,6 +70,11 @@ export function CalendarView({
     [sessions, selectedDate]
   );
 
+  const httpsFeedUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    return `${window.location.origin}/api/calendar/${settings.calendar_token}.ics`;
+  }, [settings.calendar_token]);
+
   const webcalUrl = useMemo(() => {
     if (typeof window === 'undefined') return '';
     const host = window.location.host;
@@ -77,8 +83,8 @@ export function CalendarView({
   }, [settings.calendar_token]);
 
   const copyWebcal = async () => {
-    if (!webcalUrl) return;
-    await navigator.clipboard.writeText(webcalUrl);
+    if (!httpsFeedUrl) return;
+    await navigator.clipboard.writeText(httpsFeedUrl);
     setCopiedCal(true);
     setTimeout(() => setCopiedCal(false), 2500);
   };
@@ -115,38 +121,60 @@ export function CalendarView({
       </div>
 
       {/* Apple Calendar abunə kartı */}
-      <div className="p-3.5 rounded-2xl bg-white border border-[#E8E2D9] flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-xs font-bold text-[#17201C] flex items-center gap-1.5">
-            <CalendarIcon className="w-3.5 h-3.5 text-[#B88655]" />
-            Apple Calendar Canlı Sinxron
-          </p>
-          <p className="text-[11px] text-[#646E68] mt-0.5 truncate">
-            Bütün seanslar avtomatik iPhone təqviminə düşür
-          </p>
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={copyWebcal}
-            className="px-3 py-2 rounded-xl bg-[#F3EFE9] text-[#17201C] text-xs font-semibold flex items-center gap-1"
-          >
-            {copiedCal ? (
-              <Check className="w-3.5 h-3.5 text-emerald-700" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" />
-            )}
-            {copiedCal ? 'Kopyalandı' : 'Link'}
-          </button>
-          {webcalUrl && (
-            <a
-              href={webcalUrl}
-              className="px-3 py-2 rounded-xl bg-[#E9EFEA] text-[#1E2925] text-xs font-semibold flex items-center gap-1"
+      <div className="p-3.5 rounded-2xl bg-white border border-[#E8E2D9] space-y-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-[#17201C] flex items-center gap-1.5">
+              <CalendarIcon className="w-3.5 h-3.5 text-[#B88655]" />
+              Apple Calendar Canlı Sinxron
+            </p>
+            <p className="text-[11px] text-[#646E68] mt-0.5 truncate">
+              Seansların iPhone təqvimində görünməsi üçün 1 dəfə qoşun
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={copyWebcal}
+              className="px-3 py-2 rounded-xl bg-[#F3EFE9] text-[#17201C] text-xs font-semibold flex items-center gap-1"
             >
-              <ExternalLink className="w-3.5 h-3.5" /> Qoş
-            </a>
-          )}
+              {copiedCal ? (
+                <Check className="w-3.5 h-3.5 text-emerald-700" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copiedCal ? 'Kopyalandı' : 'Link'}
+            </button>
+            {webcalUrl && (
+              <a
+                href={webcalUrl}
+                className="px-3 py-2 rounded-xl bg-[#E9EFEA] text-[#1E2925] text-xs font-semibold flex items-center gap-1"
+              >
+                <ExternalLink className="w-3.5 h-3.5" /> Qoş
+              </a>
+            )}
+          </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setShowCalHelp((v) => !v)}
+          className="text-[11px] font-semibold text-[#B88655] underline min-block-size-0"
+        >
+          {showCalHelp ? 'Bələdçini gizlə' : 'Qoş düyməsi işləmirsə iPhone-da necə qoşulur?'}
+        </button>
+
+        {showCalHelp && (
+          <ol className="text-[11px] text-[#646E68] space-y-1 bg-[#FAF8F5] p-3 rounded-xl border border-[#F3EFE9] list-decimal pl-5">
+            <li>Yuxarıdakı <strong>Link</strong> düyməsinə basıb ünvanı kopyalayın.</li>
+            <li>
+              iPhone <strong>Settings → Apps → Calendar → Calendar Accounts → Add Account → Other → Add Subscribed Calendar</strong> açın.
+            </li>
+            <li>
+              Linki <strong>Server</strong> yerinə yapışdırıb <strong>Save</strong> edin. (Dərhal görmək üçün hər seansın yanındakı <strong>.ics</strong> düyməsini də basa bilərsiniz.)
+            </li>
+          </ol>
+        )}
       </div>
 
       {/* Tarix seçici zolaq */}

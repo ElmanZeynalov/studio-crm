@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAuthenticated } from '@/lib/auth';
 import { db } from '@/lib/db';
-import { callGateway, isGatewayConfigured } from '@/lib/gateway';
+import { syncIcloudContactsDirect } from '@/lib/icloud';
 
 export async function GET() {
   if (!(await isAuthenticated())) {
@@ -41,11 +41,15 @@ export async function POST(req: NextRequest) {
       pushToContact: body.pushToContact !== false,
     });
 
-    if (isGatewayConfigured()) {
-      void callGateway('/sync/icloud', { method: 'POST' });
+    let icloudSynced = false;
+    try {
+      const syncRes = await syncIcloudContactsDirect();
+      icloudSynced = !syncRes.skipped && syncRes.pushed > 0;
+    } catch {
+      // iCloud xətası müştəri yaratmanı bloklamasın
     }
 
-    return NextResponse.json({ client }, { status: 201 });
+    return NextResponse.json({ client, icloudSynced }, { status: 201 });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Müştəri yaradılmadı' },

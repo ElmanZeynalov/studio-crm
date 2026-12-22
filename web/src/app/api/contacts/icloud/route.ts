@@ -1,20 +1,27 @@
 import { NextResponse } from 'next/server';
 import { isAuthenticated } from '@/lib/auth';
-import { callGateway, isGatewayConfigured } from '@/lib/gateway';
+import { syncIcloudContactsDirect } from '@/lib/icloud';
 
 export async function POST() {
   if (!(await isAuthenticated())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  if (!isGatewayConfigured()) {
+  try {
+    const result = await syncIcloudContactsDirect();
+    if (result.skipped) {
+      return NextResponse.json(
+        {
+          error:
+            'iCloud məlumatları daxil edilməyib. Ayarlar → iCloud Kontakt Sinxronu bölməsinə Apple ID və App-Specific Password yazın.',
+        },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json(result);
+  } catch (err) {
     return NextResponse.json(
-      { error: '24/7 Gateway (GATEWAY_URL) hələ qoşulmayıb. Əvvəlcə VPS gateway-i qurun və ya .vcf / Shortcuts istifadə edin.' },
-      { status: 400 }
+      { error: err instanceof Error ? err.message : 'iCloud sinxron xətası' },
+      { status: 500 }
     );
   }
-  const res = await callGateway('/sync/icloud', { method: 'POST' });
-  if (!res.ok) {
-    return NextResponse.json({ error: res.error || 'iCloud sinxron xətası' }, { status: 500 });
-  }
-  return NextResponse.json(res.data);
 }

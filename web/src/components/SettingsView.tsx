@@ -398,15 +398,21 @@ export function SettingsView({
             placeholder="App-Specific Password (xxxx-xxxx-xxxx-xxxx)"
             className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8E2D9] text-xs font-mono"
           />
-          {gatewayConfigured && (
-            <button
-              type="button"
-              onClick={handleIcloudNow}
-              className="w-full py-2.5 rounded-xl bg-[#F3EFE9] text-[#17201C] text-xs font-semibold flex items-center justify-center gap-1.5"
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> İndi iCloud Sinxron Et
-            </button>
+          {settings.icloud_last_sync_at && (
+            <p className="text-[11px] text-[#646E68]">
+              Son sinxron:{' '}
+              {new Date(settings.icloud_last_sync_at).toLocaleString('az-AZ', {
+                timeZone: 'Asia/Baku',
+              })}
+            </p>
           )}
+          <button
+            type="button"
+            onClick={handleIcloudNow}
+            className="w-full py-2.5 rounded-xl bg-[#F3EFE9] text-[#17201C] text-xs font-semibold flex items-center justify-center gap-1.5"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> İndi iCloud Sinxron Et
+          </button>
         </div>
 
         <button

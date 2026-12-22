@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
@@ -71,6 +71,27 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
     editingSession?: Session | null;
   }>({ open: false });
   const [refreshing, setRefreshing] = useState(false);
+  const lastIcloudSyncRef = useRef<number>(0);
+
+  const maybeAutoSyncIcloud = useCallback(async (settings: AppSettings) => {
+    if (!settings.icloud_apple_id || !settings.icloud_app_password_set) return;
+    if (Date.now() - lastIcloudSyncRef.current < 60_000) return;
+    lastIcloudSyncRef.current = Date.now();
+    try {
+      const res = await fetch('/api/contacts/icloud', { method: 'POST' });
+      if (res.ok) {
+        const d = await res.json();
+        if (d.pulled > 0 || d.pushed > 0) {
+          const fresh = await fetch('/api/bootstrap', { cache: 'no-store' });
+          if (fresh.ok) {
+            setData((await fresh.json()) as BootstrapResponse);
+          }
+        }
+      }
+    } catch {
+      // Səssiz davam et
+    }
+  }, []);
 
   const loadBootstrap = useCallback(async () => {
     try {
@@ -86,12 +107,13 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
       const json = (await res.json()) as BootstrapResponse;
       setData(json);
       setError('');
+      void maybeAutoSyncIcloud(json.settings);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Xəta baş verdi');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [maybeAutoSyncIcloud]);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -111,6 +133,7 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
         if (active) {
           setData(json);
           setError('');
+          void maybeAutoSyncIcloud(json.settings);
         }
       })
       .catch((err) => {
@@ -124,7 +147,7 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
     return () => {
       active = false;
     };
-  }, [authenticated]);
+  }, [authenticated, maybeAutoSyncIcloud]);
 
   // iPhone-da WhatsApp / Kontaktlardan app-a qayıdanda avtomatik yenilə
   useEffect(() => {
@@ -296,9 +319,15 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
             <ClientsView
               clients={data.clients}
               sessions={data.sessions}
-              gatewayConfigured={data.meta.gatewayConfigured}
+              icloudConfigured={Boolean(
+                data.settings.icloud_apple_id && data.settings.icloud_app_password_set
+              )}
               onSelectClient={(c) => setSelectedClientId(c.id)}
               onOpenNewClient={() => setNewClientOpen(true)}
+              onOpenSettings={() => {
+                setPreviousTab('clients');
+                setActiveTab('settings');
+              }}
               onRefreshAll={loadBootstrap}
             />
           )}
