@@ -27,6 +27,10 @@ function requireSecret(
   next();
 }
 
+app.get('/', (_req, res) => {
+  res.json({ ok: true, service: 'Lazer Studio Gateway', whatsapp: getWaState().status });
+});
+
 app.get('/health', (_req, res) => {
   res.json({ ok: true, whatsapp: getWaState().status, time: new Date().toISOString() });
 });
@@ -60,7 +64,7 @@ app.post('/sync/icloud', requireSecret, async (_req, res) => {
   }
 });
 
-app.listen(config.port, () => {
+app.listen(config.port, '0.0.0.0', () => {
   console.log(`[gateway] Port ${config.port} üzərində işləyir`);
 });
 

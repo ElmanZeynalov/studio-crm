@@ -17,6 +17,7 @@ RUN npm ci --omit=dev
 COPY --from=builder /app/dist ./dist
 
 ENV NODE_ENV=production
-EXPOSE 4000
+ENV PORT=7860
+EXPOSE 7860
 
 CMD ["node", "dist/index.js"]
