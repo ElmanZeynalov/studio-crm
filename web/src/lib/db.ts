@@ -1231,6 +1231,7 @@ export const db = {
       message_text: string;
       status: WhatsappJobStatus;
       scheduled_for?: string;
+      sent_at?: string | null;
     }[]
   ): Promise<WhatsappJob[]> {
     const now = new Date().toISOString();
@@ -1246,7 +1247,7 @@ export const db = {
         scheduled_for: j.scheduled_for || now,
         status: j.status,
         error_message: null,
-        sent_at: null,
+        sent_at: j.sent_at ?? (j.status === 'sent' ? now : null),
         created_at: now,
       }));
       data.whatsapp_jobs.push(...created);
@@ -1264,6 +1265,7 @@ export const db = {
           message_text: j.message_text,
           scheduled_for: j.scheduled_for || now,
           status: j.status,
+          sent_at: j.sent_at ?? (j.status === 'sent' ? now : null),
         }))
       )
       .select('*');

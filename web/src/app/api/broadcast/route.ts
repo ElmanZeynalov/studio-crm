@@ -23,18 +23,21 @@ export async function POST(req: NextRequest) {
     const allClients = await db.listClients();
     const selectedSet = new Set(clientIds);
     const targets = allClients.filter((c) => selectedSet.has(c.id) && c.phone);
+    const markAsSent = body.markAsSent === true;
+    const nowIso = new Date().toISOString();
 
     const jobs = await db.createWhatsappJobs(
       targets.map((client) => ({
         client_id: client.id,
-        kind: 'broadcast',
+        kind: markAsSent ? 'manual' : 'broadcast',
         phone: client.phone,
         message_text: renderMessageTemplate(messageTemplate, client),
-        status: 'queued',
+        status: markAsSent ? 'sent' : 'queued',
+        sent_at: markAsSent ? nowIso : null,
       }))
     );
 
-    if (isGatewayConfigured()) {
+    if (!markAsSent && isGatewayConfigured()) {
       void callGateway('/jobs/process', { method: 'POST' });
     }
 

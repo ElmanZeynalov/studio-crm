@@ -1,8 +1,18 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Send, ShieldCheck, StopCircle } from 'lucide-react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  MessageCircle,
+  Send,
+  ShieldCheck,
+  SkipForward,
+  Sparkles,
+  StopCircle,
+} from 'lucide-react';
 import { computeCorrectionStatus } from '@/lib/correction';
+import { formatWhatsappUrl } from '@/lib/contactParser';
 import { AppSettings, Client, Session, WhatsappJob } from '@/lib/types';
 
 interface BroadcastViewProps {
@@ -17,6 +27,14 @@ interface BroadcastViewProps {
 }
 
 type AudienceMode = 'all' | 'non_active_correction' | 'custom';
+type SendMode = 'sequential' | 'gateway';
+
+function formatPersonalizedMessage(template: string, client: Client): string {
+  const displayName = client.full_name?.trim() || client.code;
+  return template
+    .replace(/\{\{ad\}\}/gi, displayName)
+    .replace(/\{\{kod\}\}/gi, client.code);
+}
 
 export function BroadcastView({
   clients,
@@ -28,6 +46,10 @@ export function BroadcastView({
   initialMessage,
   onRefreshAll,
 }: BroadcastViewProps) {
+  const gatewayConnected = gatewayConfigured && settings.wa_status === 'connected';
+  const [sendMode, setSendMode] = useState<SendMode>(
+    gatewayConnected ? 'gateway' : 'sequential'
+  );
   const [audience, setAudience] = useState<AudienceMode>(
     initialAudienceIds && initialAudienceIds.length > 0 ? 'custom' : 'all'
   );
@@ -40,12 +62,23 @@ export function BroadcastView({
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
+  // Ardıcıl 1-klik göndəriş sessiyası
+  const [runnerQueue, setRunnerQueue] = useState<Client[] | null>(null);
+  const [runnerIndex, setRunnerIndex] = useState(0);
+  const [runnerSentIds, setRunnerSentIds] = useState<string[]>([]);
+  const [runnerSkippedCount, setRunnerSkippedCount] = useState(0);
+  const [savingHistory, setSavingHistory] = useState(false);
+
   const nonActiveCorrectionClients = useMemo(() => {
     const now = new Date();
     return clients.filter((c) => {
       const cs = sessions.filter((s) => s.client_id === c.id);
       const summary = computeCorrectionStatus(cs, now);
-      return summary.state === 'none' || summary.state === 'expired' || summary.state === 'correction_done';
+      return (
+        summary.state === 'none' ||
+        summary.state === 'expired' ||
+        summary.state === 'correction_done'
+      );
     });
   }, [clients, sessions]);
 
@@ -57,7 +90,7 @@ export function BroadcastView({
   }, [audience, clients, nonActiveCorrectionClients, customIds]);
 
   const recentBroadcastJobs = useMemo(
-    () => jobs.filter((j) => j.kind === 'broadcast').slice(0, 30),
+    () => jobs.filter((j) => j.kind === 'broadcast' || j.kind === 'manual').slice(0, 30),
     [jobs]
   );
 
@@ -67,9 +100,7 @@ export function BroadcastView({
   const previewSample = useMemo(() => {
     const sample = targetClients[0] || clients[0];
     if (!sample) return message;
-    return message
-      .replace(/\{\{ad\}\}/gi, sample.full_name || sample.code)
-      .replace(/\{\{kod\}\}/gi, sample.code);
+    return formatPersonalizedMessage(message, sample);
   }, [message, targetClients, clients]);
 
   const toggleCustomClient = (id: string) => {
@@ -78,8 +109,56 @@ export function BroadcastView({
     );
   };
 
-  const handleSendBroadcast = async (e: React.FormEvent) => {
+  const startSequentialRunner = () => {
+    setError('');
+    setNotice('');
+    if (!message.trim()) {
+      setError('Mesaj mətni boş ola bilməz.');
+      return;
+    }
+    const validTargets = targetClients.filter((c) => Boolean(c.phone));
+    if (validTargets.length === 0) {
+      setError('Nömrəsi olan ən azı 1 müştəri seçin.');
+      return;
+    }
+    setRunnerQueue(validTargets);
+    setRunnerIndex(0);
+    setRunnerSentIds([]);
+    setRunnerSkippedCount(0);
+  };
+
+  const finishSequentialRunner = async () => {
+    if (runnerSentIds.length > 0) {
+      setSavingHistory(true);
+      try {
+        await fetch('/api/broadcast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message,
+            clientIds: runnerSentIds,
+            markAsSent: true,
+          }),
+        });
+        setNotice(`${runnerSentIds.length} müştəriyə WhatsApp göndərişi tarixçəyə yazıldı.`);
+        await onRefreshAll();
+      } finally {
+        setSavingHistory(false);
+      }
+    }
+    setRunnerQueue(null);
+    setRunnerIndex(0);
+    setRunnerSentIds([]);
+    setRunnerSkippedCount(0);
+  };
+
+  const handleSendGatewayBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (sendMode === 'sequential') {
+      startSequentialRunner();
+      return;
+    }
+
     setSending(true);
     setError('');
     setNotice('');
@@ -112,30 +191,172 @@ export function BroadcastView({
     await onRefreshAll();
   };
 
+  const currentRunnerClient =
+    runnerQueue && runnerIndex < runnerQueue.length ? runnerQueue[runnerIndex] : null;
+  const runnerDone = Boolean(runnerQueue && runnerIndex >= runnerQueue.length);
+
   return (
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-bold text-[#17201C]">Toplu WhatsApp</h1>
         <p className="text-xs text-[#646E68]">
-          Bütün müştərilərə eyni anda təhlükəsiz kampaniya / elan göndərin
+          WhatsApp Business ilə müştərilərə təhlükəsiz mesaj göndərin
         </p>
       </div>
 
-      {/* WhatsApp Gateway Status */}
-      {(!gatewayConfigured || settings.wa_status !== 'connected') && (
-        <div className="p-3.5 rounded-2xl bg-[#FBF4EB] border border-[#EED9BF] flex items-start gap-2.5 text-xs text-[#8E6234]">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          <div>
-            <strong>WhatsApp QR Gateway qoşulmayıb.</strong> Mesajlar növbəyə yazılacaq, amma
-            göndərilməsi üçün <strong>Ayarlar → WhatsApp QR</strong> bölməsindən QR kodu skan edin.
+      {/* Aktiv Ardıcıl Göndəriş Kartı */}
+      {runnerQueue && (
+        <section className="p-5 rounded-[26px] bg-[#1E2925] text-white space-y-4 shadow-md">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-mono font-bold text-[#E8C7A1]">
+              {Math.min(runnerIndex + 1, runnerQueue.length)} / {runnerQueue.length} müştəri
+            </span>
+            <span className="text-white/75">
+              Göndərildi: <strong>{runnerSentIds.length}</strong> • Keçildi:{' '}
+              <strong>{runnerSkippedCount}</strong>
+            </span>
           </div>
+
+          <div className="h-2 rounded-full bg-white/15 overflow-hidden">
+            <div
+              style={{
+                width: `${Math.round((runnerIndex / Math.max(1, runnerQueue.length)) * 100)}%`,
+              }}
+              className="h-full bg-[#E8C7A1] transition-all"
+            />
+          </div>
+
+          {currentRunnerClient ? (
+            <>
+              <div className="p-3.5 rounded-2xl bg-white/10 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-[#E8C7A1] text-[#17201C] mr-2">
+                      {currentRunnerClient.code}
+                    </span>
+                    <span className="font-bold text-sm">
+                      {currentRunnerClient.full_name || 'Adsız müştəri'}
+                    </span>
+                  </div>
+                  <span className="font-mono text-xs text-white/75">
+                    {currentRunnerClient.phone}
+                  </span>
+                </div>
+                <p className="text-xs text-white/90 leading-relaxed bg-black/20 p-2.5 rounded-xl">
+                  {formatPersonalizedMessage(message, currentRunnerClient)}
+                </p>
+              </div>
+
+              <a
+                href={formatWhatsappUrl(
+                  currentRunnerClient.phone,
+                  formatPersonalizedMessage(message, currentRunnerClient)
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => {
+                  setRunnerSentIds((prev) =>
+                    prev.includes(currentRunnerClient.id)
+                      ? prev
+                      : [...prev, currentRunnerClient.id]
+                  );
+                  setRunnerIndex((i) => i + 1);
+                }}
+                className="w-full py-3.5 rounded-2xl bg-[#E8C7A1] text-[#17201C] font-bold text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition"
+              >
+                <MessageCircle className="w-4 h-4" />
+                WhatsApp Business-da Aç & Növbəti
+              </a>
+
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  disabled={runnerIndex === 0}
+                  onClick={() => setRunnerIndex((i) => Math.max(0, i - 1))}
+                  className="py-2 rounded-xl bg-white/10 text-xs font-semibold flex items-center justify-center gap-1 disabled:opacity-40 min-block-size-0"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" /> Geri
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRunnerSkippedCount((c) => c + 1);
+                    setRunnerIndex((i) => i + 1);
+                  }}
+                  className="py-2 rounded-xl bg-white/10 text-xs font-semibold flex items-center justify-center gap-1 min-block-size-0"
+                >
+                  <SkipForward className="w-3.5 h-3.5" /> Keç
+                </button>
+                <button
+                  type="button"
+                  disabled={savingHistory}
+                  onClick={() => void finishSequentialRunner()}
+                  className="py-2 rounded-xl bg-rose-500/25 text-rose-100 text-xs font-semibold min-block-size-0"
+                >
+                  {savingHistory ? 'Yazılır...' : 'Bitir'}
+                </button>
+              </div>
+            </>
+          ) : (
+            runnerDone && (
+              <div className="text-center space-y-3 py-2">
+                <Sparkles className="w-7 h-7 text-[#E8C7A1] mx-auto" />
+                <p className="text-sm font-bold">
+                  Bütün siyahı tamamlandı! ({runnerSentIds.length} müştəriyə açıldı)
+                </p>
+                <button
+                  type="button"
+                  disabled={savingHistory}
+                  onClick={() => void finishSequentialRunner()}
+                  className="w-full py-3 rounded-2xl bg-[#E8C7A1] text-[#17201C] text-sm font-bold"
+                >
+                  {savingHistory ? 'Yadda saxlanılır...' : 'Tarixçəyə Yaz və Bağla'}
+                </button>
+              </div>
+            )
+          )}
+        </section>
+      )}
+
+      {/* Göndəriş Rejimi Seçimi */}
+      <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#F3EFE9]">
+        <button
+          type="button"
+          onClick={() => setSendMode('sequential')}
+          className={`py-2.5 px-2 rounded-xl text-xs font-semibold transition ${
+            sendMode === 'sequential'
+              ? 'bg-[#1E2925] text-white shadow-sm'
+              : 'text-[#646E68]'
+          }`}
+        >
+          1-Klik Ardıcıl (VPS-siz)
+        </button>
+        <button
+          type="button"
+          onClick={() => setSendMode('gateway')}
+          className={`py-2.5 px-2 rounded-xl text-xs font-semibold transition ${
+            sendMode === 'gateway'
+              ? 'bg-[#1E2925] text-white shadow-sm'
+              : 'text-[#646E68]'
+          }`}
+        >
+          Avto Gateway {gatewayConnected ? '• Aktiv' : ''}
+        </button>
+      </div>
+
+      {sendMode === 'gateway' && !gatewayConnected && (
+        <div className="p-3.5 rounded-2xl bg-[#FBF4EB] border border-[#EED9BF] text-xs text-[#8E6234]">
+          <strong>Avto Gateway qoşulu deyil.</strong> Server olmadan elə indi göndərmək üçün
+          yuxarıdan <strong>&quot;1-Klik Ardıcıl (VPS-siz)&quot;</strong> rejimini seçə bilərsiniz.
         </div>
       )}
 
-      <form onSubmit={handleSendBroadcast} className="space-y-4">
+      <form onSubmit={handleSendGatewayBroadcast} className="space-y-4">
         {/* Auditoriya seçimi */}
         <div className="space-y-2">
-          <label className="block text-[13px] font-semibold text-[#17201C]">Kimlərə göndərilsin?</label>
+          <label className="block text-[13px] font-semibold text-[#17201C]">
+            Kimlərə göndərilsin?
+          </label>
           <div className="grid grid-cols-3 gap-2">
             {(
               [
@@ -221,7 +442,9 @@ export function BroadcastView({
         <div className="flex items-center gap-2 text-xs text-[#646E68] bg-white px-3.5 py-2.5 rounded-2xl border border-[#E8E2D9]">
           <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
           <span>
-            Ban qorunması: mesajlar təsadüfi <strong>20–45 saniyə</strong> fasilə ilə göndərilir.
+            {sendMode === 'sequential'
+              ? 'Ban riski 0: hər müştəri üçün WhatsApp Business hazır mətnlə açılır.'
+              : 'Ban qorunması: mesajlar təsadüfi 20–45 saniyə fasilə ilə göndərilir.'}
           </span>
         </div>
 
@@ -239,10 +462,14 @@ export function BroadcastView({
             className="flex-1 py-3.5 rounded-2xl bg-[#1E2925] text-white font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50 active:scale-[0.98] transition"
           >
             <Send className="w-4 h-4 text-[#E8C7A1]" />
-            {sending ? 'Növbəyə alınır...' : `${targetClients.length} Müştəriyə Göndər`}
+            {sendMode === 'sequential'
+              ? `Ardıcıl Göndərişə Başla (${targetClients.length})`
+              : sending
+              ? 'Növbəyə alınır...'
+              : `${targetClients.length} Müştəriyə Növbəyə Al`}
           </button>
 
-          {queuedCount > 0 && (
+          {sendMode === 'gateway' && queuedCount > 0 && (
             <button
               type="button"
               onClick={handleStopQueue}
@@ -254,12 +481,12 @@ export function BroadcastView({
         </div>
       </form>
 
-      {/* Son Göndəriş Növbəsi */}
+      {/* Son Göndəriş Tarixçəsi */}
       {recentBroadcastJobs.length > 0 && (
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-bold uppercase tracking-wider text-[#646E68]">
-              Son Toplu Mesaj Növbəsi
+              Son Toplu Mesaj Tarixçəsi
             </h2>
             <span className="text-xs text-[#646E68]">
               Göndərildi: <strong>{sentCount}</strong> • Gözləyir: <strong>{queuedCount}</strong>
