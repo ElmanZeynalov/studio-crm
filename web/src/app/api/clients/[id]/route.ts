@@ -24,6 +24,7 @@ export async function PATCH(
     const client = await db.updateClient(id, {
       code: body.code,
       full_name: body.full_name,
+      organization: body.organization,
       phone: body.phone,
       notes: body.notes,
     });

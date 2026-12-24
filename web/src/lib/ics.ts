@@ -1,3 +1,4 @@
+import { formatPhoneAz } from './contactParser';
 import { Client, Session } from './types';
 
 function formatIcsDateUtc(iso: string): string {
@@ -34,7 +35,7 @@ function buildVevent(session: Session, client: Client | undefined, salonName: st
   const zonesList = session.zones.map((z) => z.name).join(', ');
   const descLines = [
     `Müştəri: ${clientLabel}`,
-    client?.phone ? `Telefon: ${client.phone}` : '',
+    client?.phone ? `Telefon: ${formatPhoneAz(client.phone)}` : '',
     zonesList ? `Nahiyələr: ${zonesList}` : '',
     `Qiymət: ${Number(session.total_price).toFixed(0)} AZN`,
     session.notes ? `Qeyd: ${session.notes}` : '',

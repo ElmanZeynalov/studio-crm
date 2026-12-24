@@ -31,6 +31,7 @@ export async function POST(req: NextRequest) {
       const res = await db.upsertClientFromSync({
         code: item.code,
         full_name: item.fullName,
+        organization: item.organization,
         phone: item.phone,
       });
       if (res.created) createdCount++;
@@ -40,6 +41,7 @@ export async function POST(req: NextRequest) {
     for (const entry of body.contacts) {
       const rawName = String(entry?.name || entry?.fullName || '');
       const rawPhone = String(entry?.phone || '');
+      const organization = String(entry?.organization || entry?.org || '').trim();
       const parsed = splitCodeAndName(rawName);
       if (!parsed || !rawPhone.trim()) {
         skippedCount++;
@@ -48,6 +50,7 @@ export async function POST(req: NextRequest) {
       const res = await db.upsertClientFromSync({
         code: parsed.code,
         full_name: parsed.fullName,
+        organization,
         phone: rawPhone,
       });
       if (res.created) createdCount++;

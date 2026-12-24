@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { isAuthenticated } from '@/lib/auth';
+import { formatPhoneAz } from '@/lib/contactParser';
 import { db } from '@/lib/db';
 import { formatLaserParams } from '@/lib/sessionHelpers';
 
@@ -24,6 +25,7 @@ export async function GET() {
     'Saat',
     'Müştəri Kodu',
     'Ad Soyad',
+    'Təşkilat (Organization)',
     'Telefon',
     'Seans Növü',
     'Status',
@@ -52,7 +54,8 @@ export async function GET() {
         timeStr,
         c?.code || '',
         c?.full_name || '',
-        c?.phone || '',
+        c?.organization || '',
+        c?.phone ? formatPhoneAz(c.phone) : '',
         s.session_type === 'correction' ? 'Korreksiya' : 'Əsas Seans',
         s.status,
         s.zones.map((z) => z.name).join(' + '),
@@ -71,7 +74,7 @@ export async function GET() {
   for (const c of clients) {
     if (clientsWithSessions.has(c.id)) continue;
     rows.push(
-      ['', '', c.code, c.full_name, c.phone, 'Seans yoxdur', '', '', 0, 0, '', c.notes]
+      ['', '', c.code, c.full_name, c.organization || '', formatPhoneAz(c.phone), 'Seans yoxdur', '', '', 0, 0, '', c.notes]
         .map(csvEscape)
         .join(',')
     );

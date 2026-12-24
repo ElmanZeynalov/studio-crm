@@ -12,6 +12,7 @@ export interface Client {
   id: string;
   code: string;
   full_name: string;
+  organization: string;
   phone: string;
   notes: string;
   icloud_href: string | null;

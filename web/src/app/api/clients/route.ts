@@ -20,6 +20,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const code = String(body.code || '').trim().toUpperCase();
     const full_name = String(body.full_name || '').trim();
+    const organization = String(body.organization || '').trim();
     const phone = String(body.phone || '').trim();
     const notes = String(body.notes || '').trim();
 
@@ -36,6 +37,7 @@ export async function POST(req: NextRequest) {
     const client = await db.createClient({
       code,
       full_name,
+      organization,
       phone,
       notes,
       pushToContact: body.pushToContact !== false,

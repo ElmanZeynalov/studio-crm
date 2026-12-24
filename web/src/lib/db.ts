@@ -111,6 +111,7 @@ function createSeedData(): LocalDbShape {
     id: 'c-1042',
     code: 'M1042',
     full_name: 'Aysel Əliyeva',
+    organization: '',
     phone: '+994503214567',
     notes: 'Həssas dəri, aşağı güc',
     icloud_href: null,
@@ -123,6 +124,7 @@ function createSeedData(): LocalDbShape {
     id: 'c-1085',
     code: 'M1085',
     full_name: 'Nərmin Həsənova',
+    organization: '',
     phone: '+994557891234',
     notes: '',
     icloud_href: null,
@@ -135,6 +137,7 @@ function createSeedData(): LocalDbShape {
     id: 'c-1103',
     code: 'M1103',
     full_name: 'Günel Məmmədova',
+    organization: '',
     phone: '+994704569876',
     notes: 'Bütün bədən paketi',
     icloud_href: null,
@@ -147,6 +150,7 @@ function createSeedData(): LocalDbShape {
     id: 'c-1120',
     code: 'M1120',
     full_name: 'Leyla Quliyeva',
+    organization: '',
     phone: '+994516543210',
     notes: '',
     icloud_href: null,
@@ -159,6 +163,7 @@ function createSeedData(): LocalDbShape {
     id: 'c-0912',
     code: 'M0912',
     full_name: 'Günay Kərimova',
+    organization: '',
     phone: '+994508887766',
     notes: 'Uzun müddətdir gəlməyən nümunə müştəri',
     icloud_href: null,
@@ -472,31 +477,36 @@ export const db = {
 
   async listClients(): Promise<Client[]> {
     if (!isSupabaseConfigured()) {
-      return [...readLocalDb().clients].sort((a, b) => a.code.localeCompare(b.code));
+      return [...readLocalDb().clients]
+        .map((c) => ({ ...c, organization: c.organization || '' }))
+        .sort((a, b) => a.code.localeCompare(b.code));
     }
     const { data, error } = await getSupabase()
       .from('clients')
       .select('*')
       .order('code', { ascending: true });
     if (error) throw new Error(error.message);
-    return data || [];
+    return (data || []).map((c) => ({ ...c, organization: c.organization || '' }));
   },
 
   async getClient(id: string): Promise<Client | null> {
     if (!isSupabaseConfigured()) {
-      return readLocalDb().clients.find((c) => c.id === id) || null;
+      const found = readLocalDb().clients.find((c) => c.id === id) || null;
+      return found ? { ...found, organization: found.organization || '' } : null;
     }
     const { data } = await getSupabase().from('clients').select('*').eq('id', id).maybeSingle();
-    return data;
+    return data ? { ...data, organization: data.organization || '' } : null;
   },
 
   async upsertClientFromSync(input: {
     code: string;
     full_name: string;
+    organization?: string;
     phone: string;
   }): Promise<{ client: Client; created: boolean }> {
     const code = input.code.trim().toUpperCase();
     const fullName = input.full_name.trim();
+    const organization = (input.organization || '').trim();
     const phone = normalizePhone(input.phone);
 
     if (!isSupabaseConfigured()) {
@@ -508,6 +518,7 @@ export const db = {
           data.clients[idx] = {
             ...data.clients[idx],
             full_name: fullName || data.clients[idx].full_name,
+            organization: organization || data.clients[idx].organization || '',
             phone: phone || data.clients[idx].phone,
             updated_at: now,
           };
@@ -519,6 +530,7 @@ export const db = {
         id: crypto.randomUUID(),
         code,
         full_name: fullName,
+        organization,
         phone,
         notes: '',
         icloud_href: null,
@@ -541,145 +553,243 @@ export const db = {
 
     if (existing) {
       if (!existing.pending_contact_push) {
-        const { data: updated, error } = await sb
+        const updatePayload: Record<string, unknown> = {
+          full_name: fullName || existing.full_name,
+          organization: organization || existing.organization || '',
+          phone: phone || existing.phone,
+          updated_at: new Date().toISOString(),
+        };
+        let { data: updated, error } = await sb
           .from('clients')
-          .update({
-            full_name: fullName || existing.full_name,
-            phone: phone || existing.phone,
-            updated_at: new Date().toISOString(),
-          })
+          .update(updatePayload)
           .eq('id', existing.id)
           .select('*')
           .single();
+        if (error && error.message.includes('organization')) {
+          delete updatePayload.organization;
+          ({ data: updated, error } = await sb
+            .from('clients')
+            .update(updatePayload)
+            .eq('id', existing.id)
+            .select('*')
+            .single());
+        }
         if (error) throw new Error(error.message);
-        return { client: updated, created: false };
+        return { client: { ...updated, organization: updated.organization || '' }, created: false };
       }
-      return { client: existing, created: false };
+      return { client: { ...existing, organization: existing.organization || '' }, created: false };
     }
 
-    const { data: created, error } = await sb
+    const insertPayload: Record<string, unknown> = {
+      code,
+      full_name: fullName,
+      organization,
+      phone,
+      pending_contact_push: false,
+    };
+    let { data: created, error } = await sb
       .from('clients')
-      .insert({
-        code,
-        full_name: fullName,
-        phone,
-        pending_contact_push: false,
-      })
+      .insert(insertPayload)
       .select('*')
       .single();
+    if (error && error.message.includes('organization')) {
+      delete insertPayload.organization;
+      ({ data: created, error } = await sb
+        .from('clients')
+        .insert(insertPayload)
+        .select('*')
+        .single());
+    }
     if (error) throw new Error(error.message);
-    return { client: created, created: true };
+    return { client: { ...created, organization: created.organization || '' }, created: true };
+  },
+
+  async syncPulledIcloudContactsBulk(
+    contacts: {
+      code: string;
+      fullName: string;
+      organization: string;
+      phone: string;
+      href: string;
+      etag: string | null;
+    }[]
+  ): Promise<{ pulled: number }> {
+    const now = new Date().toISOString();
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      let pulled = 0;
+      for (const input of contacts) {
+        const idx = data.clients.findIndex(
+          (c) => c.code.toUpperCase() === input.code.toUpperCase() || c.icloud_href === input.href
+        );
+        if (idx >= 0) {
+          const existing = data.clients[idx];
+          if (existing.pending_contact_push) {
+            if (!existing.icloud_href) {
+              data.clients[idx] = { ...existing, icloud_href: input.href, icloud_etag: input.etag };
+            }
+            continue;
+          }
+          const changed =
+            existing.icloud_etag !== input.etag ||
+            existing.code !== input.code ||
+            existing.full_name !== input.fullName ||
+            (existing.organization || '') !== input.organization ||
+            existing.phone !== input.phone;
+          if (changed) {
+            data.clients[idx] = {
+              ...existing,
+              code: input.code,
+              full_name: input.fullName,
+              organization: input.organization,
+              phone: input.phone,
+              icloud_href: input.href,
+              icloud_etag: input.etag,
+              updated_at: now,
+            };
+            pulled++;
+          }
+        } else {
+          data.clients.push({
+            id: crypto.randomUUID(),
+            code: input.code,
+            full_name: input.fullName,
+            organization: input.organization,
+            phone: input.phone,
+            notes: '',
+            icloud_href: input.href,
+            icloud_etag: input.etag,
+            pending_contact_push: false,
+            created_at: now,
+            updated_at: now,
+          });
+          pulled++;
+        }
+      }
+      writeLocalDb(data);
+      return { pulled };
+    }
+
+    const sb = getSupabase();
+    const { data: allRows, error: fetchErr } = await sb.from('clients').select('*');
+    if (fetchErr) throw new Error(fetchErr.message);
+
+    const existingList = allRows || [];
+    const hasOrgCol =
+      existingList.length === 0 ? true : Object.prototype.hasOwnProperty.call(existingList[0], 'organization');
+
+    const byHref = new Map<string, (typeof existingList)[number]>();
+    const byCode = new Map<string, (typeof existingList)[number]>();
+    for (const row of existingList) {
+      if (row.icloud_href) byHref.set(row.icloud_href, row);
+      if (row.code) byCode.set(String(row.code).toUpperCase(), row);
+    }
+
+    const ops: (() => Promise<void>)[] = [];
+    const toInsert: Record<string, unknown>[] = [];
+    let pulled = 0;
+
+    for (const input of contacts) {
+      const existing = byHref.get(input.href) || byCode.get(input.code.toUpperCase());
+      if (existing) {
+        if (existing.pending_contact_push) {
+          if (!existing.icloud_href) {
+            ops.push(async () => {
+              await sb
+                .from('clients')
+                .update({ icloud_href: input.href, icloud_etag: input.etag })
+                .eq('id', existing.id);
+            });
+          }
+          continue;
+        }
+
+        const existingOrg = String(existing.organization || '');
+        const changed =
+          existing.icloud_etag !== input.etag ||
+          existing.code !== input.code ||
+          existing.full_name !== input.fullName ||
+          existing.phone !== input.phone ||
+          (hasOrgCol && existingOrg !== input.organization);
+
+        if (changed) {
+          pulled++;
+          ops.push(async () => {
+            const payload: Record<string, unknown> = {
+              code: input.code,
+              full_name: input.fullName,
+              phone: input.phone,
+              icloud_href: input.href,
+              icloud_etag: input.etag,
+              updated_at: now,
+            };
+            if (hasOrgCol) payload.organization = input.organization;
+            const { error } = await sb.from('clients').update(payload).eq('id', existing.id);
+            if (error && hasOrgCol && error.message.includes('organization')) {
+              delete payload.organization;
+              await sb.from('clients').update(payload).eq('id', existing.id);
+            }
+          });
+        }
+      } else {
+        pulled++;
+        const row: Record<string, unknown> = {
+          code: input.code,
+          full_name: input.fullName,
+          phone: input.phone,
+          icloud_href: input.href,
+          icloud_etag: input.etag,
+          pending_contact_push: false,
+        };
+        if (hasOrgCol) row.organization = input.organization;
+        toInsert.push(row);
+      }
+    }
+
+    // 25-lik paralel paketlərlə yenilə ki, Vercel timeout-a düşməsin
+    const CHUNK = 25;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      await Promise.all(ops.slice(i, i + CHUNK).map((fn) => fn()));
+    }
+
+    if (toInsert.length > 0) {
+      for (let i = 0; i < toInsert.length; i += 100) {
+        const chunk = toInsert.slice(i, i + 100);
+        let { error } = await sb.from('clients').insert(chunk);
+        if (error && error.message.includes('organization')) {
+          const stripped = chunk.map((r) => {
+            const copy = { ...r };
+            delete copy.organization;
+            return copy;
+          });
+          ({ error } = await sb.from('clients').insert(stripped));
+        }
+        if (error) console.error('[icloud] bulk insert error:', error.message);
+      }
+    }
+
+    return { pulled };
   },
 
   async syncPulledIcloudContact(input: {
     code: string;
     fullName: string;
+    organization?: string;
     phone: string;
     href: string;
     etag: string | null;
   }): Promise<'inserted' | 'updated' | 'linked' | 'skipped'> {
-    if (!isSupabaseConfigured()) {
-      const data = readLocalDb();
-      const idx = data.clients.findIndex(
-        (c) => c.code.toUpperCase() === input.code.toUpperCase() || c.icloud_href === input.href
-      );
-      const now = new Date().toISOString();
-      if (idx >= 0) {
-        const existing = data.clients[idx];
-        if (existing.pending_contact_push) {
-          if (!existing.icloud_href) {
-            data.clients[idx] = { ...existing, icloud_href: input.href, icloud_etag: input.etag };
-            writeLocalDb(data);
-            return 'linked';
-          }
-          return 'skipped';
-        }
-        const changed =
-          existing.icloud_etag !== input.etag ||
-          existing.code !== input.code ||
-          existing.full_name !== input.fullName ||
-          existing.phone !== input.phone;
-        if (changed) {
-          data.clients[idx] = {
-            ...existing,
-            code: input.code,
-            full_name: input.fullName,
-            phone: input.phone,
-            icloud_href: input.href,
-            icloud_etag: input.etag,
-            updated_at: now,
-          };
-          writeLocalDb(data);
-          return 'updated';
-        }
-        return 'skipped';
-      }
-      data.clients.push({
-        id: crypto.randomUUID(),
+    await this.syncPulledIcloudContactsBulk([
+      {
         code: input.code,
-        full_name: input.fullName,
+        fullName: input.fullName,
+        organization: input.organization || '',
         phone: input.phone,
-        notes: '',
-        icloud_href: input.href,
-        icloud_etag: input.etag,
-        pending_contact_push: false,
-        created_at: now,
-        updated_at: now,
-      });
-      writeLocalDb(data);
-      return 'inserted';
-    }
-
-    const sb = getSupabase();
-    const { data: existing } = await sb
-      .from('clients')
-      .select('id, pending_contact_push, icloud_etag, icloud_href, code, full_name, phone')
-      .or(`code.ilike."${input.code}",icloud_href.eq."${input.href}"`)
-      .maybeSingle();
-
-    if (existing?.pending_contact_push) {
-      if (!existing.icloud_href) {
-        await sb
-          .from('clients')
-          .update({ icloud_href: input.href, icloud_etag: input.etag })
-          .eq('id', existing.id);
-        return 'linked';
-      }
-      return 'skipped';
-    }
-
-    if (existing) {
-      const changed =
-        existing.icloud_etag !== input.etag ||
-        existing.code !== input.code ||
-        existing.full_name !== input.fullName ||
-        existing.phone !== input.phone;
-      if (changed) {
-        await sb
-          .from('clients')
-          .update({
-            code: input.code,
-            full_name: input.fullName,
-            phone: input.phone,
-            icloud_href: input.href,
-            icloud_etag: input.etag,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', existing.id);
-        return 'updated';
-      }
-      return 'skipped';
-    }
-
-    await sb.from('clients').insert({
-      code: input.code,
-      full_name: input.fullName,
-      phone: input.phone,
-      icloud_href: input.href,
-      icloud_etag: input.etag,
-      pending_contact_push: false,
-    });
-    return 'inserted';
+        href: input.href,
+        etag: input.etag,
+      },
+    ]);
+    return 'updated';
   },
 
   async listPendingPushClients(): Promise<Client[]> {
@@ -724,12 +834,14 @@ export const db = {
   async createClient(input: {
     code: string;
     full_name: string;
+    organization?: string;
     phone: string;
     notes?: string;
     pushToContact?: boolean;
   }): Promise<Client> {
     const code = input.code.trim().toUpperCase();
     const fullName = input.full_name.trim();
+    const organization = (input.organization || '').trim();
     const phone = normalizePhone(input.phone);
     const notes = (input.notes || '').trim();
     const push = input.pushToContact ?? true;
@@ -744,6 +856,7 @@ export const db = {
         id: crypto.randomUUID(),
         code,
         full_name: fullName,
+        organization,
         phone,
         notes,
         icloud_href: null,
@@ -757,24 +870,40 @@ export const db = {
       return created;
     }
 
-    const { data, error } = await getSupabase()
+    const insertPayload: Record<string, unknown> = {
+      code,
+      full_name: fullName,
+      organization,
+      phone,
+      notes,
+      pending_contact_push: push,
+    };
+    let { data, error } = await getSupabase()
       .from('clients')
-      .insert({
-        code,
-        full_name: fullName,
-        phone,
-        notes,
-        pending_contact_push: push,
-      })
+      .insert(insertPayload)
       .select('*')
       .single();
+    if (error && error.message.includes('organization')) {
+      delete insertPayload.organization;
+      ({ data, error } = await getSupabase()
+        .from('clients')
+        .insert(insertPayload)
+        .select('*')
+        .single());
+    }
     if (error) throw new Error(error.message);
-    return data;
+    return { ...data, organization: data.organization || '' };
   },
 
   async updateClient(
     id: string,
-    patch: { code?: string; full_name?: string; phone?: string; notes?: string }
+    patch: {
+      code?: string;
+      full_name?: string;
+      organization?: string;
+      phone?: string;
+      notes?: string;
+    }
   ): Promise<Client> {
     const updateFields: Record<string, unknown> = {
       updated_at: new Date().toISOString(),
@@ -786,6 +915,10 @@ export const db = {
     }
     if (patch.full_name !== undefined) {
       updateFields.full_name = patch.full_name.trim();
+      contactChanged = true;
+    }
+    if (patch.organization !== undefined) {
+      updateFields.organization = patch.organization.trim();
       contactChanged = true;
     }
     if (patch.phone !== undefined) {
@@ -808,14 +941,23 @@ export const db = {
       return data.clients[idx];
     }
 
-    const { data, error } = await getSupabase()
+    let { data, error } = await getSupabase()
       .from('clients')
       .update(updateFields)
       .eq('id', id)
       .select('*')
       .single();
+    if (error && error.message.includes('organization')) {
+      delete updateFields.organization;
+      ({ data, error } = await getSupabase()
+        .from('clients')
+        .update(updateFields)
+        .eq('id', id)
+        .select('*')
+        .single());
+    }
     if (error) throw new Error(error.message);
-    return data;
+    return { ...data, organization: data.organization || '' };
   },
 
   async deleteClient(id: string): Promise<void> {

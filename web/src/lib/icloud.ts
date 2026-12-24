@@ -1,23 +1,12 @@
 import { XMLParser } from 'fast-xml-parser';
 import crypto from 'crypto';
 import { db } from './db';
-import { normalizePhone, splitCodeAndName } from './contactParser';
+import { decodeXmlEntities, parseSingleVcard } from './contactParser';
 
 const parser = new XMLParser({
   ignoreAttributes: false,
   removeNSPrefix: true,
 });
-
-function decodeXmlEntities(raw: string): string {
-  return raw
-    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&apos;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&gt;/g, '>')
-    .replace(/&lt;/g, '<')
-    .replace(/&amp;/g, '&');
-}
 
 function unfoldVcard(raw: string): string {
   return decodeXmlEntities(raw)
@@ -27,108 +16,51 @@ function unfoldVcard(raw: string): string {
     .replace(/\n[ \t]/g, '');
 }
 
-function decodeQuotedPrintableUtf8(input: string): string {
-  const bytes: number[] = [];
-  for (let i = 0; i < input.length; i++) {
-    if (input[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(input.slice(i + 1, i + 3))) {
-      bytes.push(parseInt(input.slice(i + 1, i + 3), 16));
-      i += 2;
-    } else {
-      const encoded = Buffer.from(input[i], 'utf8');
-      for (const b of encoded) bytes.push(b);
-    }
-  }
-  return Buffer.from(bytes).toString('utf8');
-}
-
-function extractVcardPropertyValue(line: string): string {
-  const colonIdx = line.indexOf(':');
-  if (colonIdx === -1) return '';
-  const meta = line.slice(0, colonIdx).toUpperCase();
-  let val = line.slice(colonIdx + 1).trim();
-  if (meta.includes('QUOTED-PRINTABLE')) {
-    val = decodeQuotedPrintableUtf8(val);
-  }
-  return val
-    .replace(/\\n/gi, ' ')
-    .replace(/\\,/g, ',')
-    .replace(/\\;/g, ';')
-    .replace(/\\\\/g, '\\')
-    .trim();
-}
-
-function parseVcard(rawVcard: string) {
-  const unfolded = unfoldVcard(rawVcard);
-  const lines = unfolded.split(/\r?\n/);
-
-  let fn = '';
-  let nField = '';
-  let tel = '';
-
-  for (const line of lines) {
-    if (/^FN[:;]/i.test(line)) {
-      fn = extractVcardPropertyValue(line);
-    } else if (/^N[:;]/i.test(line)) {
-      const parts = extractVcardPropertyValue(line).split(';');
-      nField = [parts[1], parts[0]].filter(Boolean).join(' ').trim();
-    } else if (!tel && /^TEL[:;]/i.test(line)) {
-      tel = extractVcardPropertyValue(line);
-    }
-  }
-
-  const displayName = fn || nField;
-  if (!displayName) return null;
-
-  const parsed = splitCodeAndName(displayName);
-  if (!parsed) return null;
-
-  const phone = normalizePhone(tel);
-  if (!phone) return null;
-
-  return {
-    code: parsed.code,
-    fullName: parsed.fullName,
-    phone,
-  };
-}
-
 function buildUpdatedVcard(
   existingVcard: string | null,
   code: string,
   fullName: string,
+  organization: string,
   phone: string
 ): string {
   const combinedName = [code.trim(), fullName.trim()].filter(Boolean).join(' ');
+  const orgClean = organization.trim();
 
   if (!existingVcard) {
     const uid = crypto.randomUUID();
-    return [
+    const lines = [
       'BEGIN:VCARD',
       'VERSION:3.0',
       `UID:${uid}`,
       `FN:${combinedName}`,
       `N:;${combinedName};;;`,
       `TEL;TYPE=CELL:${phone}`,
-      'END:VCARD',
-      '',
-    ].join('\r\n');
+    ];
+    if (orgClean) lines.push(`ORG:${orgClean}`);
+    lines.push('END:VCARD', '');
+    return lines.join('\r\n');
   }
 
   const lines = unfoldVcard(existingVcard).split(/\r?\n/).filter(Boolean);
   let hasFn = false;
   let hasN = false;
   let hasTel = false;
+  let hasOrg = false;
 
   const updated = lines.map((line) => {
-    if (/^FN[:;]/i.test(line)) {
+    if (/^(?:item\d+\.)?FN[:;]/i.test(line)) {
       hasFn = true;
       return `FN:${combinedName}`;
     }
-    if (/^N[:;]/i.test(line)) {
+    if (/^(?:item\d+\.)?N[:;]/i.test(line)) {
       hasN = true;
       return `N:;${combinedName};;;`;
     }
-    if (!hasTel && /^TEL[:;]/i.test(line)) {
+    if (/^(?:item\d+\.)?ORG[:;]/i.test(line)) {
+      hasOrg = true;
+      return `ORG:${orgClean}`;
+    }
+    if (!hasTel && /^(?:item\d+\.)?TEL[:;]/i.test(line)) {
       hasTel = true;
       return `TEL;TYPE=CELL:${phone}`;
     }
@@ -140,6 +72,7 @@ function buildUpdatedVcard(
   if (!hasFn) updated.splice(insertAt, 0, `FN:${combinedName}`);
   if (!hasN) updated.splice(insertAt, 0, `N:;${combinedName};;;`);
   if (!hasTel) updated.splice(insertAt, 0, `TEL;TYPE=CELL:${phone}`);
+  if (!hasOrg && orgClean) updated.splice(insertAt, 0, `ORG:${orgClean}`);
 
   return updated.join('\r\n') + '\r\n';
 }
@@ -288,7 +221,15 @@ export async function syncIcloudContactsDirect(): Promise<{
   const parsedXml = parser.parse(reportRes.text);
   const responses = asArray(parsedXml?.multistatus?.response);
 
-  let pulled = 0;
+  const parsedContacts: {
+    code: string;
+    fullName: string;
+    organization: string;
+    phone: string;
+    href: string;
+    etag: string | null;
+  }[] = [];
+
   for (const item of responses) {
     const href = item?.href ? resolveUrl(addressbookUrl, item.href) : null;
     const propstats = asArray(item?.propstat);
@@ -297,18 +238,20 @@ export async function syncIcloudContactsDirect(): Promise<{
     const vcard = propWithData?.['address-data'];
     if (!href || typeof vcard !== 'string') continue;
 
-    const contact = parseVcard(vcard);
+    const contact = parseSingleVcard(vcard);
     if (!contact) continue;
 
-    const outcome = await db.syncPulledIcloudContact({
+    parsedContacts.push({
       code: contact.code,
       fullName: contact.fullName,
+      organization: contact.organization,
       phone: contact.phone,
       href,
       etag,
     });
-    if (outcome === 'inserted' || outcome === 'updated') pulled++;
   }
+
+  const { pulled } = await db.syncPulledIcloudContactsBulk(parsedContacts);
 
   // 2) PUSH
   const pendingClients = await db.listPendingPushClients();
@@ -336,6 +279,7 @@ export async function syncIcloudContactsDirect(): Promise<{
         existingVcard,
         client.code,
         client.full_name || '',
+        client.organization || '',
         client.phone
       );
 

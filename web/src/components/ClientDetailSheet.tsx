@@ -18,7 +18,7 @@ import {
 import { BottomSheet } from './BottomSheet';
 import { CorrectionBadge } from './CorrectionBadge';
 import { computeCorrectionStatus } from '@/lib/correction';
-import { formatWhatsappUrl } from '@/lib/contactParser';
+import { formatPhoneAz, formatWhatsappUrl } from '@/lib/contactParser';
 import { formatLaserParams, getMainSessionNumbersMap } from '@/lib/sessionHelpers';
 import { Client, LaserParams, Session, SessionType } from '@/lib/types';
 
@@ -65,6 +65,7 @@ function ClientDetailContent({
   const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
   const [code, setCode] = useState(client.code);
   const [fullName, setFullName] = useState(client.full_name);
+  const [organization, setOrganization] = useState(client.organization || '');
   const [phone, setPhone] = useState(client.phone);
   const [notes, setNotes] = useState(client.notes || '');
   const [saving, setSaving] = useState(false);
@@ -137,6 +138,7 @@ function ClientDetailContent({
         body: JSON.stringify({
           code,
           full_name: fullName,
+          organization,
           phone,
           notes,
         }),
@@ -255,10 +257,20 @@ function ClientDetailContent({
         )}
       </div>
 
-      {client.notes && (
-        <div className="text-xs px-3.5 py-2.5 rounded-2xl bg-white border border-[#E8E2D9] text-[#17201C]">
-          <span className="font-semibold text-[#646E68] mr-1">Qeyd:</span>
-          {client.notes}
+      {(client.organization || client.notes) && (
+        <div className="space-y-1.5">
+          {client.organization && (
+            <div className="text-xs px-3.5 py-2.5 rounded-2xl bg-white border border-[#E8E2D9] text-[#17201C]">
+              <span className="font-semibold text-[#646E68] mr-1">Təşkilat (Org):</span>
+              {client.organization}
+            </div>
+          )}
+          {client.notes && (
+            <div className="text-xs px-3.5 py-2.5 rounded-2xl bg-white border border-[#E8E2D9] text-[#17201C]">
+              <span className="font-semibold text-[#646E68] mr-1">Qeyd:</span>
+              {client.notes}
+            </div>
+          )}
         </div>
       )}
 
@@ -336,6 +348,18 @@ function ClientDetailContent({
                 className="w-full px-3 py-2 rounded-xl border border-[#E8E2D9] text-sm focus:outline-none focus:border-[#1E2925]"
               />
             </div>
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-[#646E68] mb-1">
+              Təşkilat / Şirkət (Organization)
+            </label>
+            <input
+              type="text"
+              value={organization}
+              onChange={(e) => setOrganization(e.target.value)}
+              placeholder="İstəyə bağlı (iPhone Contacts Organization)"
+              className="w-full px-3 py-2 rounded-xl border border-[#E8E2D9] text-sm focus:outline-none focus:border-[#1E2925]"
+            />
           </div>
           <div>
             <label className="block text-[11px] font-semibold text-[#646E68] mb-1">
@@ -744,7 +768,11 @@ export function ClientDetailSheet(props: ClientDetailSheetProps) {
       open={props.open}
       onClose={props.onClose}
       title={`${props.client.code} ${props.client.full_name}`.trim()}
-      subtitle={props.client.phone}
+      subtitle={
+        props.client.organization
+          ? `${formatPhoneAz(props.client.phone)} • ${props.client.organization}`
+          : formatPhoneAz(props.client.phone)
+      }
     >
       <ClientDetailContent
         key={`${props.client.id}-${props.client.updated_at}-${props.open}`}

@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { RefreshCw, Search, Upload, UserPlus } from 'lucide-react';
 import { CorrectionBadge } from './CorrectionBadge';
+import { formatPhoneAz } from '@/lib/contactParser';
 import { computeCorrectionStatus } from '@/lib/correction';
 import { Client, Session } from '@/lib/types';
 
@@ -47,12 +48,16 @@ export function ClientsView({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
     return enrichedClients.filter(({ client, correction }) => {
       if (q) {
         const hit =
           client.code.toLowerCase().includes(q) ||
           client.full_name.toLowerCase().includes(q) ||
-          client.phone.toLowerCase().includes(q);
+          (client.organization || '').toLowerCase().includes(q) ||
+          client.phone.toLowerCase().includes(q) ||
+          formatPhoneAz(client.phone).toLowerCase().includes(q) ||
+          (qDigits.length >= 3 && client.phone.replace(/\D/g, '').includes(qDigits));
         if (!hit) return false;
       }
 
@@ -249,7 +254,16 @@ export function ClientsView({
                       {client.full_name || 'Adsız müştəri'}
                     </span>
                   </div>
-                  <p className="font-mono text-xs text-[#646E68] mt-1">{client.phone}</p>
+                  <div className="flex items-center gap-2 flex-wrap mt-1">
+                    <p className="font-mono text-xs text-[#646E68]">
+                      {formatPhoneAz(client.phone)}
+                    </p>
+                    {client.organization && (
+                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-[#F3EFE9] text-[#646E68] truncate max-w-[180px]">
+                        {client.organization}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <CorrectionBadge summary={correction} />

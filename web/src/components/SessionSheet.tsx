@@ -11,6 +11,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
+import { formatPhoneAz } from '@/lib/contactParser';
 import {
   findSessionConflicts,
   formatLaserParams,
@@ -155,13 +156,17 @@ function SessionForm({
 
   const filteredClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
     if (!q) return clients.slice(0, 30);
     return clients
       .filter(
         (c) =>
           c.code.toLowerCase().includes(q) ||
           c.full_name.toLowerCase().includes(q) ||
-          c.phone.toLowerCase().includes(q)
+          (c.organization || '').toLowerCase().includes(q) ||
+          c.phone.toLowerCase().includes(q) ||
+          formatPhoneAz(c.phone).toLowerCase().includes(q) ||
+          (qDigits.length >= 3 && c.phone.replace(/\D/g, '').includes(qDigits))
       )
       .slice(0, 30);
   }, [clients, clientSearch]);
@@ -284,7 +289,10 @@ function SessionForm({
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-[#646E68] mt-0.5">{selectedClient.phone}</p>
+                <p className="text-xs text-[#646E68] mt-0.5">
+                  {formatPhoneAz(selectedClient.phone)}
+                  {selectedClient.organization ? ` • ${selectedClient.organization}` : ''}
+                </p>
               </div>
               <button
                 type="button"
@@ -325,7 +333,9 @@ function SessionForm({
                           {c.full_name || 'Adsız'}
                         </span>
                       </div>
-                      <span className="text-xs text-[#646E68] ml-2 shrink-0">{c.phone}</span>
+                      <span className="text-xs text-[#646E68] ml-2 shrink-0">
+                        {formatPhoneAz(c.phone)}
+                      </span>
                     </button>
                   ))
                 )}

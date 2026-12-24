@@ -12,27 +12,9 @@ interface ParsedContact {
   etag: string | null;
   code: string;
   fullName: string;
+  organization: string;
   phone: string;
   rawVcard: string;
-}
-
-export function normalizePhone(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('994') && digits.length >= 12) return `+${digits.slice(0, 12)}`;
-  if (digits.startsWith('0') && digits.length === 10) return `+994${digits.slice(1)}`;
-  if (digits.length === 9) return `+994${digits}`;
-  return `+${digits}`;
-}
-
-export function splitCodeAndName(rawName: string): { code: string; fullName: string } | null {
-  const cleaned = rawName.trim().replace(/\s+/g, ' ');
-  const match = cleaned.match(/^(M[0-9A-Za-z_-]*)\b(.*)$/i);
-  if (!match) return null;
-  const code = match[1].toUpperCase();
-  if (!/^M\d+/i.test(code)) return null;
-  const fullName = match[2].trim();
-  return { code, fullName };
 }
 
 function decodeXmlEntities(raw: string): string {
@@ -44,6 +26,34 @@ function decodeXmlEntities(raw: string): string {
     .replace(/&gt;/g, '>')
     .replace(/&lt;/g, '<')
     .replace(/&amp;/g, '&');
+}
+
+export function normalizePhone(raw: string): string {
+  const cleaned = decodeXmlEntities(raw)
+    .replace(/^tel:/i, '')
+    .split(/[;,]/)[0]
+    .replace(/\s+(?:ext\.?|x)\s*\d+$/i, '');
+
+  let digits = cleaned.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.startsWith('9940') && digits.length >= 13) {
+    digits = '994' + digits.slice(4);
+  }
+  if (digits.startsWith('994') && digits.length >= 12) return `+${digits.slice(0, 12)}`;
+  if (digits.startsWith('0') && digits.length === 10) return `+994${digits.slice(1)}`;
+  if (digits.length === 9) return `+994${digits}`;
+  return `+${digits}`;
+}
+
+export function splitCodeAndName(rawName: string): { code: string; fullName: string } | null {
+  const cleaned = decodeXmlEntities(rawName).trim().replace(/\s+/g, ' ');
+  const match = cleaned.match(/^(M[0-9A-Za-z_-]*)\b(.*)$/i);
+  if (!match) return null;
+  const code = match[1].toUpperCase();
+  if (!/^M\d+/i.test(code)) return null;
+  const fullName = match[2].trim();
+  return { code, fullName };
 }
 
 function unfoldVcard(raw: string): string {
@@ -68,20 +78,24 @@ function decodeQuotedPrintableUtf8(input: string): string {
   return Buffer.from(bytes).toString('utf8');
 }
 
-function extractVcardPropertyValue(line: string): string {
-  const colonIdx = line.indexOf(':');
-  if (colonIdx === -1) return '';
-  const meta = line.slice(0, colonIdx).toUpperCase();
-  let val = line.slice(colonIdx + 1).trim();
-  if (meta.includes('QUOTED-PRINTABLE')) {
-    val = decodeQuotedPrintableUtf8(val);
-  }
-  return val
+function unescapeVcardText(val: string): string {
+  return decodeXmlEntities(val)
     .replace(/\\n/gi, ' ')
     .replace(/\\,/g, ',')
     .replace(/\\;/g, ';')
     .replace(/\\\\/g, '\\')
     .trim();
+}
+
+function extractVcardPropertyRaw(line: string): { meta: string; rawVal: string } {
+  const colonIdx = line.indexOf(':');
+  if (colonIdx === -1) return { meta: '', rawVal: '' };
+  const meta = line.slice(0, colonIdx).toUpperCase();
+  let val = line.slice(colonIdx + 1).trim();
+  if (meta.includes('QUOTED-PRINTABLE')) {
+    val = decodeQuotedPrintableUtf8(val);
+  }
+  return { meta, rawVal: val };
 }
 
 function parseVcard(rawVcard: string, href: string, etag: string | null): ParsedContact | null {
@@ -90,34 +104,57 @@ function parseVcard(rawVcard: string, href: string, etag: string | null): Parsed
 
   let fn = '';
   let nField = '';
-  let tel = '';
+  let org = '';
+  const telCandidates: { meta: string; phone: string }[] = [];
 
   for (const line of lines) {
-    if (/^FN[:;]/i.test(line)) {
-      fn = extractVcardPropertyValue(line);
-    } else if (/^N[:;]/i.test(line)) {
-      const parts = extractVcardPropertyValue(line).split(';');
-      nField = [parts[1], parts[0]].filter(Boolean).join(' ').trim();
-    } else if (!tel && /^TEL[:;]/i.test(line)) {
-      tel = extractVcardPropertyValue(line);
+    if (/^(?:item\d+\.)?FN[:;]/i.test(line)) {
+      fn = unescapeVcardText(extractVcardPropertyRaw(line).rawVal);
+    } else if (/^(?:item\d+\.)?N[:;]/i.test(line)) {
+      const parts = extractVcardPropertyRaw(line).rawVal.split(/(?<!\\);/);
+      nField = [parts[3], parts[1], parts[2], parts[0], parts[4]]
+        .map((p) => (p ? unescapeVcardText(p) : ''))
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+    } else if (/^(?:item\d+\.)?ORG[:;]/i.test(line)) {
+      const parts = extractVcardPropertyRaw(line).rawVal.split(/(?<!\\);/);
+      org = parts
+        .map((p) => (p ? unescapeVcardText(p) : ''))
+        .filter(Boolean)
+        .join(' · ')
+        .trim();
+    } else if (/^(?:item\d+\.)?TEL[:;]/i.test(line)) {
+      const { meta, rawVal } = extractVcardPropertyRaw(line);
+      const phone = normalizePhone(unescapeVcardText(rawVal));
+      if (phone) telCandidates.push({ meta, phone });
     }
   }
 
-  const displayName = fn || nField;
-  if (!displayName) return null;
+  const parsedFn = fn ? splitCodeAndName(fn) : null;
+  const parsedN = nField ? splitCodeAndName(nField) : null;
+  const parsed =
+    parsedFn && parsedN
+      ? parsedN.fullName.length > parsedFn.fullName.length
+        ? parsedN
+        : parsedFn
+      : parsedFn || parsedN;
 
-  const parsed = splitCodeAndName(displayName);
   if (!parsed) return null;
 
-  const phone = normalizePhone(tel);
-  if (!phone) return null;
+  const preferredTel =
+    telCandidates.find((t) => t.meta.includes('PREF')) ||
+    telCandidates.find((t) => t.meta.includes('CELL')) ||
+    telCandidates[0];
+  if (!preferredTel) return null;
 
   return {
     href,
     etag,
     code: parsed.code,
     fullName: parsed.fullName,
-    phone,
+    organization: org,
+    phone: preferredTel.phone,
     rawVcard,
   };
 }
@@ -126,39 +163,47 @@ function buildUpdatedVcard(
   existingVcard: string | null,
   code: string,
   fullName: string,
+  organization: string,
   phone: string
 ): string {
   const combinedName = [code.trim(), fullName.trim()].filter(Boolean).join(' ');
+  const orgClean = organization.trim();
 
   if (!existingVcard) {
     const uid = randomUUID();
-    return [
+    const lines = [
       'BEGIN:VCARD',
       'VERSION:3.0',
       `UID:${uid}`,
       `FN:${combinedName}`,
       `N:;${combinedName};;;`,
       `TEL;TYPE=CELL:${phone}`,
-      'END:VCARD',
-      '',
-    ].join('\r\n');
+    ];
+    if (orgClean) lines.push(`ORG:${orgClean}`);
+    lines.push('END:VCARD', '');
+    return lines.join('\r\n');
   }
 
   const lines = unfoldVcard(existingVcard).split(/\r?\n/).filter(Boolean);
   let hasFn = false;
   let hasN = false;
   let hasTel = false;
+  let hasOrg = false;
 
   const updated = lines.map((line) => {
-    if (/^FN[:;]/i.test(line)) {
+    if (/^(?:item\d+\.)?FN[:;]/i.test(line)) {
       hasFn = true;
       return `FN:${combinedName}`;
     }
-    if (/^N[:;]/i.test(line)) {
+    if (/^(?:item\d+\.)?N[:;]/i.test(line)) {
       hasN = true;
       return `N:;${combinedName};;;`;
     }
-    if (!hasTel && /^TEL[:;]/i.test(line)) {
+    if (/^(?:item\d+\.)?ORG[:;]/i.test(line)) {
+      hasOrg = true;
+      return `ORG:${orgClean}`;
+    }
+    if (!hasTel && /^(?:item\d+\.)?TEL[:;]/i.test(line)) {
       hasTel = true;
       return `TEL;TYPE=CELL:${phone}`;
     }
@@ -170,6 +215,7 @@ function buildUpdatedVcard(
   if (!hasFn) updated.splice(insertAt, 0, `FN:${combinedName}`);
   if (!hasN) updated.splice(insertAt, 0, `N:;${combinedName};;;`);
   if (!hasTel) updated.splice(insertAt, 0, `TEL;TYPE=CELL:${phone}`);
+  if (!hasOrg && orgClean) updated.splice(insertAt, 0, `ORG:${orgClean}`);
 
   return updated.join('\r\n') + '\r\n';
 }
@@ -319,7 +365,7 @@ export async function syncIcloudContacts(): Promise<{
   const parsedXml = parser.parse(reportRes.text);
   const responses = asArray(parsedXml?.multistatus?.response);
 
-  let pulled = 0;
+  const parsedContacts: ParsedContact[] = [];
   for (const item of responses) {
     const href = item?.href ? resolveUrl(addressbookUrl, item.href) : null;
     const propstats = asArray(item?.propstat);
@@ -329,55 +375,97 @@ export async function syncIcloudContacts(): Promise<{
     if (!href || typeof vcard !== 'string') continue;
 
     const contact = parseVcard(vcard, href, etag);
-    if (!contact) continue;
+    if (contact) parsedContacts.push(contact);
+  }
 
-    const { data: existing } = await supabase
-      .from('clients')
-      .select('id, pending_contact_push, icloud_etag, icloud_href, code, full_name, phone')
-      .or(`code.ilike."${contact.code}",icloud_href.eq."${href}"`)
-      .maybeSingle();
+  const { data: allRows } = await supabase.from('clients').select('*');
+  const existingList = allRows || [];
+  const hasOrgCol =
+    existingList.length === 0 ? true : Object.prototype.hasOwnProperty.call(existingList[0], 'organization');
 
+  const byHref = new Map<string, (typeof existingList)[number]>();
+  const byCode = new Map<string, (typeof existingList)[number]>();
+  for (const row of existingList) {
+    if (row.icloud_href) byHref.set(row.icloud_href, row);
+    if (row.code) byCode.set(String(row.code).toUpperCase(), row);
+  }
+
+  const nowIso = new Date().toISOString();
+  const ops: (() => Promise<void>)[] = [];
+  const toInsert: Record<string, unknown>[] = [];
+  let pulled = 0;
+
+  for (const contact of parsedContacts) {
+    const existing = byHref.get(contact.href) || byCode.get(contact.code.toUpperCase());
     if (existing?.pending_contact_push) {
-      // Href hələ bağlanmayıbsa bağla ki, PUSH yeni dublikat yaratmasın
       if (!existing.icloud_href) {
-        await supabase
-          .from('clients')
-          .update({ icloud_href: href, icloud_etag: etag })
-          .eq('id', existing.id);
+        ops.push(async () => {
+          await supabase
+            .from('clients')
+            .update({ icloud_href: contact.href, icloud_etag: contact.etag })
+            .eq('id', existing.id);
+        });
       }
       continue;
     }
 
     if (existing) {
+      const existingOrg = String(existing.organization || '');
       const changed =
-        existing.icloud_etag !== etag ||
+        existing.icloud_etag !== contact.etag ||
         existing.code !== contact.code ||
         existing.full_name !== contact.fullName ||
-        existing.phone !== contact.phone;
+        existing.phone !== contact.phone ||
+        (hasOrgCol && existingOrg !== contact.organization);
       if (changed) {
-        await supabase
-          .from('clients')
-          .update({
+        pulled++;
+        ops.push(async () => {
+          const payload: Record<string, unknown> = {
             code: contact.code,
             full_name: contact.fullName,
             phone: contact.phone,
-            icloud_href: href,
-            icloud_etag: etag,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', existing.id);
-        pulled++;
+            icloud_href: contact.href,
+            icloud_etag: contact.etag,
+            updated_at: nowIso,
+          };
+          if (hasOrgCol) payload.organization = contact.organization;
+          const { error } = await supabase.from('clients').update(payload).eq('id', existing.id);
+          if (error && hasOrgCol && error.message.includes('organization')) {
+            delete payload.organization;
+            await supabase.from('clients').update(payload).eq('id', existing.id);
+          }
+        });
       }
     } else {
-      await supabase.from('clients').insert({
+      pulled++;
+      const row: Record<string, unknown> = {
         code: contact.code,
         full_name: contact.fullName,
         phone: contact.phone,
-        icloud_href: href,
-        icloud_etag: etag,
+        icloud_href: contact.href,
+        icloud_etag: contact.etag,
         pending_contact_push: false,
-      });
-      pulled++;
+      };
+      if (hasOrgCol) row.organization = contact.organization;
+      toInsert.push(row);
+    }
+  }
+
+  for (let i = 0; i < ops.length; i += 25) {
+    await Promise.all(ops.slice(i, i + 25).map((fn) => fn()));
+  }
+  if (toInsert.length > 0) {
+    for (let i = 0; i < toInsert.length; i += 100) {
+      const chunk = toInsert.slice(i, i + 100);
+      let { error } = await supabase.from('clients').insert(chunk);
+      if (error && error.message.includes('organization')) {
+        const stripped = chunk.map((r) => {
+          const copy = { ...r };
+          delete copy.organization;
+          return copy;
+        });
+        ({ error } = await supabase.from('clients').insert(stripped));
+      }
     }
   }
 
@@ -410,6 +498,7 @@ export async function syncIcloudContacts(): Promise<{
         existingVcard,
         client.code,
         client.full_name || '',
+        client.organization || '',
         client.phone
       );
 

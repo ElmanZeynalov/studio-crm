@@ -9,6 +9,7 @@ import {
   StopCircle,
 } from 'lucide-react';
 import { computeSalonAnalytics } from '@/lib/analytics';
+import { formatPhoneAz } from '@/lib/contactParser';
 import { computeCorrectionStatus } from '@/lib/correction';
 import { AppSettings, Client, Session, WhatsappJob } from '@/lib/types';
 
@@ -125,12 +126,16 @@ export function BroadcastView({
 
   const filteredCustomClients = useMemo(() => {
     const q = customSearch.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
     if (!q) return clients;
     return clients.filter(
       (c) =>
         c.code.toLowerCase().includes(q) ||
         c.full_name.toLowerCase().includes(q) ||
-        c.phone.toLowerCase().includes(q)
+        (c.organization || '').toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q) ||
+        formatPhoneAz(c.phone).toLowerCase().includes(q) ||
+        (qDigits.length >= 3 && c.phone.replace(/\D/g, '').includes(qDigits))
     );
   }, [clients, customSearch]);
 
@@ -308,7 +313,10 @@ export function BroadcastView({
                           <span className="font-mono font-bold mr-1.5">{c.code}</span>
                           {c.full_name || 'Adsız'}
                         </span>
-                        <span className="font-mono text-[11px] text-[#646E68]">{c.phone}</span>
+                        <span className="font-mono text-[11px] text-[#646E68]">
+                          {formatPhoneAz(c.phone)}
+                          {c.organization ? ` • ${c.organization}` : ''}
+                        </span>
                       </div>
                       <button
                         type="button"
@@ -428,7 +436,9 @@ export function BroadcastView({
                 className="px-3.5 py-2.5 rounded-xl bg-white border border-[#E8E2D9] flex items-center justify-between gap-2 text-xs"
               >
                 <div className="min-w-0">
-                  <span className="font-mono text-[#17201C] block">{job.phone}</span>
+                  <span className="font-mono text-[#17201C] block">
+                    {formatPhoneAz(job.phone)}
+                  </span>
                   {job.status === 'failed' && job.error_message && (
                     <span className="text-[11px] text-rose-600 block truncate">
                       {job.error_message}
