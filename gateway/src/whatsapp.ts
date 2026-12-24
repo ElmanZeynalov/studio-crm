@@ -2,12 +2,14 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
-  WASocket,
+  fetchLatestWaWebVersion,
+  makeCacheableSignalKeyStore,
+  type WASocket,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import { config, supabase } from './config';
-import { useSupabaseAuthState } from './supabaseAuthState';
+import { config, supabase } from './config.js';
+import { useSupabaseAuthState } from './supabaseAuthState.js';
 
 const logger = pino({ level: 'warn' });
 
@@ -153,19 +155,24 @@ export async function startWhatsapp() {
     await persistWaStatus('connecting', null, currentPhone);
 
     const { state, saveCreds, clearState } = await useSupabaseAuthState();
-    const { version } = await fetchLatestBaileysVersion();
+    const waWebVer = await fetchLatestWaWebVersion().catch(() => null);
+    const { version } = waWebVer?.isLatest
+      ? { version: waWebVer.version }
+      : await fetchLatestBaileysVersion();
     pushLog(`[whatsapp] Socket başladılır (WA v${version.join('.')})...`);
 
     const activeSock = makeWASocket({
       version,
-      auth: state,
+      auth: {
+        creds: state.creds,
+        keys: makeCacheableSignalKeyStore(state.keys, logger),
+      },
       logger,
       printQRInTerminal: false,
       browser: Browsers.macOS('Safari'),
       markOnlineOnConnect: false,
       syncFullHistory: false,
       shouldSyncHistoryMessage: () => false,
-      fireInitQueries: false,
       connectTimeoutMs: 30000,
       defaultQueryTimeoutMs: 25000,
       keepAliveIntervalMs: 20000,
@@ -320,6 +327,7 @@ export async function processWhatsappQueue() {
       }
 
       const jid = normalizeWhatsappJid(job.phone);
+      let step = 'onWhatsApp';
 
       try {
         const waCheck = await withTimeout(
@@ -342,10 +350,12 @@ export async function processWhatsappQueue() {
           continue;
         }
 
+        const targetJid = typeof exists.jid === 'string' && exists.jid ? exists.jid : jid;
+        step = 'sendMessage';
         await withTimeout(
-          sock.sendMessage(exists.jid, { text: job.message_text }),
+          sock.sendMessage(targetJid, { text: job.message_text }),
           25000,
-          `sendMessage(${exists.jid})`
+          `sendMessage(${targetJid})`
         );
 
         await supabase
@@ -357,13 +367,15 @@ export async function processWhatsappQueue() {
           })
           .eq('id', job.id);
 
-        pushLog(`[queue] Göndərildi (${i + 1}/${jobs.length}) -> ${exists.jid}`);
+        pushLog(`[queue] Göndərildi (${i + 1}/${jobs.length}) -> ${targetJid}`);
 
         if (i < jobs.length - 1) {
           await sleep(randomDelayMs());
         }
       } catch (sendErr) {
-        const msg = sendErr instanceof Error ? sendErr.message : String(sendErr);
+        const rawMsg = sendErr instanceof Error ? sendErr.message : String(sendErr);
+        const boomCode = (sendErr as { output?: { statusCode?: number } })?.output?.statusCode;
+        const msg = `[${step}] ${rawMsg}${boomCode ? ` (HTTP ${boomCode})` : ''}`;
         pushLog(`[queue] Göndərmə xətası (${jid}): ${msg}`, true);
 
         const isSocketTimeoutOrClosed =

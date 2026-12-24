@@ -1,6 +1,6 @@
 import { XMLParser } from 'fast-xml-parser';
 import { randomUUID } from 'crypto';
-import { supabase } from './config';
+import { supabase } from './config.js';
 
 const parser = new XMLParser({
   ignoreAttributes: false,

@@ -1,11 +1,10 @@
-import {
+import type {
   AuthenticationCreds,
   AuthenticationState,
-  BufferJSON,
-  initAuthCreds,
   SignalDataTypeMap,
 } from '@whiskeysockets/baileys';
-import { supabase } from './config';
+import { BufferJSON, initAuthCreds } from '@whiskeysockets/baileys';
+import { supabase } from './config.js';
 
 /**
  * Baileys WhatsApp sessiya məlumatlarını Supabase `wa_auth_state` cədvəlində saxlayır.

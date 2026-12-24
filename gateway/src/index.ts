@@ -1,15 +1,15 @@
 import express from 'express';
 import cors from 'cors';
 import cron from 'node-cron';
-import { config } from './config';
+import { config } from './config.js';
 import {
   getWaState,
   logoutWhatsapp,
   processWhatsappQueue,
   startWhatsapp,
   stopWhatsapp,
-} from './whatsapp';
-import { syncIcloudContacts } from './carddav';
+} from './whatsapp.js';
+import { syncIcloudContacts } from './carddav.js';
 
 const app = express();
 app.use(cors());
