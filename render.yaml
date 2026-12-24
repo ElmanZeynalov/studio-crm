@@ -7,6 +7,9 @@ services:
     buildCommand: npm install --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /health
+    buildFilter:
+      paths:
+        - gateway/**
     envVars:
       - key: SUPABASE_URL
         sync: false

@@ -7,6 +7,7 @@ import {
   logoutWhatsapp,
   processWhatsappQueue,
   startWhatsapp,
+  stopWhatsapp,
 } from './whatsapp';
 import { syncIcloudContacts } from './carddav';
 
@@ -64,9 +65,21 @@ app.post('/sync/icloud', requireSecret, async (_req, res) => {
   }
 });
 
-app.listen(config.port, '0.0.0.0', () => {
+const server = app.listen(config.port, '0.0.0.0', () => {
   console.log(`[gateway] Port ${config.port} üzərində işləyir`);
 });
+
+function handleShutdown(signal: string) {
+  console.log(`[gateway] ${signal} alındı, bağlantı səliqəli bağlanır...`);
+  stopWhatsapp();
+  server.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+
+process.on('SIGTERM', () => handleShutdown('SIGTERM'));
+process.on('SIGINT', () => handleShutdown('SIGINT'));
 
 // Başlanğıcda WhatsApp bağlantısını aç
 void startWhatsapp();

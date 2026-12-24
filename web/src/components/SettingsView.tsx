@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Calendar,
   Check,
@@ -51,6 +51,19 @@ export function SettingsView({
   const [savingSettings, setSavingSettings] = useState(false);
   const [notice, setNotice] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (
+      !gatewayConfigured ||
+      (settings.wa_status !== 'qr_ready' && settings.wa_status !== 'connecting')
+    ) {
+      return;
+    }
+    const timer = setInterval(() => {
+      void onRefreshAll();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [gatewayConfigured, settings.wa_status, onRefreshAll]);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const host = typeof window !== 'undefined' ? window.location.host : '';
@@ -175,7 +188,7 @@ export function SettingsView({
             className={`text-[11px] font-bold px-2.5 py-1 rounded-full ${
               settings.wa_status === 'connected'
                 ? 'bg-emerald-50 text-emerald-700'
-                : settings.wa_status === 'qr_ready'
+                : settings.wa_status === 'qr_ready' || settings.wa_status === 'connecting'
                 ? 'bg-amber-50 text-amber-800'
                 : 'bg-[#F3EFE9] text-[#646E68]'
             }`}
@@ -184,14 +197,16 @@ export function SettingsView({
               ? `Qoşulub (${settings.wa_phone || 'Aktiv'})`
               : settings.wa_status === 'qr_ready'
               ? 'QR Skan Gözləyir'
+              : settings.wa_status === 'connecting'
+              ? 'Qoşulur...'
               : 'Qoşulmayıb'}
           </span>
         </div>
 
         {!gatewayConfigured ? (
           <p className="text-xs text-[#646E68]">
-            24/7 Gateway (Oracle Cloud Always Free / GCP) hələ qoşulmayıb. `GATEWAY_URL` təyin
-            etdikdən sonra QR kod burada görünəcək.
+            24/7 Gateway hələ qoşulmayıb. `GATEWAY_URL` təyin etdikdən sonra QR kod burada
+            görünəcək.
           </p>
         ) : (
           <div className="space-y-3">
