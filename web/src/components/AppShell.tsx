@@ -370,6 +370,7 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
               gatewayConfigured={data.meta.gatewayConfigured}
               initialAudienceIds={broadcastPreset?.clientIds || null}
               initialMessage={broadcastPreset?.message || null}
+              onSelectClient={(c) => setSelectedClientId(c.id)}
               onRefreshAll={loadBootstrap}
             />
           )}

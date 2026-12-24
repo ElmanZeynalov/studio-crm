@@ -25,6 +25,7 @@ interface BroadcastViewProps {
   gatewayConfigured: boolean;
   initialAudienceIds?: string[] | null;
   initialMessage?: string | null;
+  onSelectClient: (client: Client) => void;
   onRefreshAll: () => Promise<void>;
 }
 
@@ -46,6 +47,7 @@ export function BroadcastView({
   gatewayConfigured,
   initialAudienceIds,
   initialMessage,
+  onSelectClient,
   onRefreshAll,
 }: BroadcastViewProps) {
   const gatewayConnected = gatewayConfigured && settings.wa_status === 'connected';
@@ -415,18 +417,20 @@ export function BroadcastView({
                 </p>
                 <div className="max-h-36 overflow-y-auto divide-y divide-[#F3EFE9]">
                   {dormantTwoMonthsClients.map((item) => (
-                    <div
+                    <button
                       key={item.client.id}
-                      className="py-1.5 flex items-center justify-between text-xs"
+                      type="button"
+                      onClick={() => onSelectClient(item.client)}
+                      className="w-full py-2 flex items-center justify-between text-xs text-left min-block-size-0"
                     >
                       <span className="truncate pr-2 text-[#17201C]">
                         <span className="font-mono font-bold mr-1.5">{item.client.code}</span>
                         {item.client.full_name || 'Adsız'}
                       </span>
                       <span className="font-mono text-[11px] font-semibold text-[#8E6234] shrink-0">
-                        {item.daysSinceLastVisit} gün
+                        {item.daysSinceLastVisit} gün →
                       </span>
-                    </div>
+                    </button>
                   ))}
                 </div>
               </>
@@ -471,13 +475,23 @@ export function BroadcastView({
                       key={c.id}
                       className="px-1 py-2.5 flex items-center justify-between gap-2 cursor-pointer"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <span className="text-xs font-medium text-[#17201C] block truncate">
                           <span className="font-mono font-bold mr-1.5">{c.code}</span>
                           {c.full_name || 'Adsız'}
                         </span>
                         <span className="font-mono text-[11px] text-[#646E68]">{c.phone}</span>
                       </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          onSelectClient(c);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-[#F3EFE9] text-[10px] font-semibold text-[#17201C] shrink-0 min-block-size-0"
+                      >
+                        Kart
+                      </button>
                       <input
                         type="checkbox"
                         checked={checked}

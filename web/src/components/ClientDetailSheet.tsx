@@ -88,6 +88,25 @@ function ClientDetailContent({
     [clientSessions]
   );
 
+  const correctionCount = useMemo(
+    () =>
+      clientSessions.filter((s) => s.status !== 'cancelled' && s.session_type === 'correction')
+        .length,
+    [clientSessions]
+  );
+
+  const lastVisitSession = useMemo(
+    () => clientSessions.find((s) => s.status !== 'cancelled') || null,
+    [clientSessions]
+  );
+
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'main' | 'correction'>('all');
+
+  const visibleSessions = useMemo(() => {
+    if (historyFilter === 'all') return clientSessions;
+    return clientSessions.filter((s) => s.session_type === historyFilter);
+  }, [clientSessions, historyFilter]);
+
   const correction = useMemo(
     () => computeCorrectionStatus(clientSessions),
     [clientSessions]
@@ -170,13 +189,78 @@ function ClientDetailContent({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <CorrectionBadge summary={correction} />
-        <span className="text-xs font-medium text-[#646E68]">
-          Cəmi: <strong className="text-[#17201C]">{totalSpent} AZN</strong> •{' '}
-          <strong className="text-[#17201C]">{mainSessionCount}</strong> əsas seans
-        </span>
+      {/* Müştəri Kartı Xülasə Paneli */}
+      <div className="p-4 rounded-2xl bg-[#1E2925] text-white space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CorrectionBadge summary={correction} />
+          <span className="text-[11px] text-[#E8C7A1] font-mono font-semibold">
+            {client.code}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+          <div className="p-2.5 rounded-xl bg-white/10">
+            <p className="text-[10px] text-white/70">Ümumi ödəniş</p>
+            <p className="font-mono text-base font-bold text-[#E8C7A1] mt-0.5">
+              {totalSpent} AZN
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-white/10">
+            <p className="text-[10px] text-white/70">Əsas seans</p>
+            <p className="font-mono text-base font-bold mt-0.5">{mainSessionCount} dəfə</p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-white/10">
+            <p className="text-[10px] text-white/70">Korreksiya</p>
+            <p className="font-mono text-base font-bold mt-0.5">{correctionCount} dəfə</p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-white/10">
+            <p className="text-[10px] text-white/70">Son gəliş</p>
+            <p className="text-xs font-semibold mt-1 truncate">
+              {lastVisitSession
+                ? new Date(lastVisitSession.scheduled_at).toLocaleDateString('az-AZ', {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric',
+                    timeZone: 'Asia/Baku',
+                  })
+                : 'Hələ yoxdur'}
+            </p>
+          </div>
+        </div>
+
+        {correction.mainSession && (
+          <div className="text-[11px] text-white/85 bg-black/20 px-3 py-2 rounded-xl">
+            {correction.correctionSession ? (
+              <>
+                Korreksiya tarixi:{' '}
+                <strong>{formatAzDateTime(correction.correctionSession.scheduled_at)}</strong>
+              </>
+            ) : correction.daysLeft >= 0 && correction.deadlineIso ? (
+              <>
+                Pulsuz korreksiya son günü:{' '}
+                <strong>
+                  {new Date(correction.deadlineIso).toLocaleDateString('az-AZ', {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric',
+                    timeZone: 'Asia/Baku',
+                  })}
+                </strong>{' '}
+                ({correction.daysLeft} gün qalıb)
+              </>
+            ) : (
+              <>Son əsas seansın 14 günlük korreksiya müddəti bitib.</>
+            )}
+          </div>
+        )}
       </div>
+
+      {client.notes && (
+        <div className="text-xs px-3.5 py-2.5 rounded-2xl bg-white border border-[#E8E2D9] text-[#17201C]">
+          <span className="font-semibold text-[#646E68] mr-1">Qeyd:</span>
+          {client.notes}
+        </div>
+      )}
 
       {client.pending_contact_push && (
         <div className="text-xs px-3 py-2 rounded-xl bg-[#FBF4EB] text-[#8E6234] border border-[#EED9BF]">
@@ -351,17 +435,45 @@ function ClientDetailContent({
       </div>
 
       <div className="space-y-2.5">
-        <h3 className="text-[13px] font-bold uppercase tracking-wider text-[#646E68]">
-          Seans Tarixçəsi
-        </h3>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[13px] font-bold uppercase tracking-wider text-[#646E68]">
+            Gəliş və Ödəniş Tarixçəsi ({clientSessions.length})
+          </h3>
+          {clientSessions.length > 0 && (
+            <div className="flex gap-1 bg-[#F3EFE9] p-0.5 rounded-xl">
+              {(
+                [
+                  ['all', 'Hamısı'],
+                  ['main', 'Əsas'],
+                  ['correction', 'Korr.'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setHistoryFilter(key)}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-semibold min-block-size-0 ${
+                    historyFilter === key
+                      ? 'bg-white text-[#17201C] shadow-xs'
+                      : 'text-[#646E68]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
-        {clientSessions.length === 0 ? (
+        {visibleSessions.length === 0 ? (
           <p className="text-sm text-[#646E68] bg-white p-4 rounded-2xl border border-[#E8E2D9]">
-            Hələ heç bir seans qeyd edilməyib.
+            {clientSessions.length === 0
+              ? 'Hələ heç bir seans qeyd edilməyib.'
+              : 'Bu filtrdə seans yoxdur.'}
           </p>
         ) : (
           <div className="space-y-2.5">
-            {clientSessions.map((s) => {
+            {visibleSessions.map((s) => {
               const seqNum = sessionNumbers.get(s.id);
               const paramTags = formatLaserParams(s.laser_params);
               const remindersEnabled = s.enable_correction_reminders !== false;
@@ -401,6 +513,9 @@ function ClientDetailContent({
                               className="text-xs px-2 py-0.5 rounded-lg bg-[#FAF8F5] border border-[#E8E2D9] text-[#17201C]"
                             >
                               {z.name}
+                              {s.session_type !== 'correction' && Number(z.price) > 0
+                                ? ` · ${Number(z.price)}₼`
+                                : ''}
                             </span>
                           ))
                         ) : (

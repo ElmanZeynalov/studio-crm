@@ -255,7 +255,7 @@ export function ClientsView({
                 <CorrectionBadge summary={correction} />
               </div>
 
-              {lastSession && (
+              {lastSession ? (
                 <div className="flex items-center justify-between text-xs text-[#646E68] pt-2 border-t border-[#F3EFE9]">
                   <span className="truncate pr-2">
                     Son:{' '}
@@ -270,6 +270,11 @@ export function ClientsView({
                   <span className="font-mono font-semibold text-[#17201C] shrink-0">
                     {Number(lastSession.total_price)} ₼
                   </span>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between text-[11px] text-[#646E68] pt-2 border-t border-[#F3EFE9]">
+                  <span>Keçmiş seans yoxdur</span>
+                  <span className="font-semibold text-[#B88655]">Karta bax →</span>
                 </div>
               )}
             </button>
