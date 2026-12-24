@@ -98,6 +98,44 @@ function extractVcardPropertyRaw(line: string): { meta: string; rawVal: string }
   return { meta, rawVal: val };
 }
 
+function stripLeadingCode(text: string, code: string): string {
+  const cleaned = text.trim();
+  const match = cleaned.match(/^(M\d+[A-Za-z0-9_-]*)\b(.*)$/i);
+  if (match && match[1].toUpperCase() === code.toUpperCase()) {
+    return match[2].trim();
+  }
+  return cleaned;
+}
+
+function buildVcardNameLines(
+  fullName: string,
+  fallbackFn: string
+): { fnLine: string; nLine: string; hasPersonName: boolean } {
+  const clean = fullName.trim().replace(/\s+/g, ' ');
+  if (!clean) {
+    return {
+      fnLine: `FN:${fallbackFn}`,
+      nLine: 'N:;;;;',
+      hasPersonName: false,
+    };
+  }
+  const parts = clean.split(' ');
+  if (parts.length >= 2) {
+    const last = parts[parts.length - 1];
+    const first = parts.slice(0, -1).join(' ');
+    return {
+      fnLine: `FN:${clean}`,
+      nLine: `N:${last};${first};;;`,
+      hasPersonName: true,
+    };
+  }
+  return {
+    fnLine: `FN:${clean}`,
+    nLine: `N:;${clean};;;`,
+    hasPersonName: true,
+  };
+}
+
 function parseVcard(rawVcard: string, href: string, etag: string | null): ParsedContact | null {
   const unfolded = unfoldVcard(rawVcard);
   const lines = unfolded.split(/\r?\n/);
@@ -131,16 +169,26 @@ function parseVcard(rawVcard: string, href: string, etag: string | null): Parsed
     }
   }
 
+  const parsedOrg = org ? splitCodeAndName(org) : null;
   const parsedFn = fn ? splitCodeAndName(fn) : null;
   const parsedN = nField ? splitCodeAndName(nField) : null;
-  const parsed =
+  const parsedFromName =
     parsedFn && parsedN
       ? parsedN.fullName.length > parsedFn.fullName.length
         ? parsedN
         : parsedFn
       : parsedFn || parsedN;
 
-  if (!parsed) return null;
+  const code = parsedOrg?.code || parsedFromName?.code;
+  if (!code) return null;
+
+  let fullName = '';
+  if (parsedFromName && parsedFromName.code === code) {
+    fullName = parsedFromName.fullName;
+  } else {
+    fullName = stripLeadingCode(nField || fn, code);
+    if (fullName.toUpperCase() === code.toUpperCase()) fullName = '';
+  }
 
   const preferredTel =
     telCandidates.find((t) => t.meta.includes('PREF')) ||
@@ -151,9 +199,9 @@ function parseVcard(rawVcard: string, href: string, etag: string | null): Parsed
   return {
     href,
     etag,
-    code: parsed.code,
-    fullName: parsed.fullName,
-    organization: org,
+    code,
+    fullName,
+    organization: code,
     phone: preferredTel.phone,
     rawVcard,
   };
@@ -163,11 +211,10 @@ function buildUpdatedVcard(
   existingVcard: string | null,
   code: string,
   fullName: string,
-  organization: string,
   phone: string
 ): string {
-  const combinedName = [code.trim(), fullName.trim()].filter(Boolean).join(' ');
-  const orgClean = organization.trim();
+  const orgCode = code.trim().toUpperCase();
+  const { fnLine, nLine, hasPersonName } = buildVcardNameLines(fullName, orgCode);
 
   if (!existingVcard) {
     const uid = randomUUID();
@@ -175,11 +222,12 @@ function buildUpdatedVcard(
       'BEGIN:VCARD',
       'VERSION:3.0',
       `UID:${uid}`,
-      `FN:${combinedName}`,
-      `N:;${combinedName};;;`,
+      fnLine,
+      nLine,
+      `ORG:${orgCode}`,
       `TEL;TYPE=CELL:${phone}`,
     ];
-    if (orgClean) lines.push(`ORG:${orgClean}`);
+    if (!hasPersonName) lines.push('X-ABShowAs:COMPANY');
     lines.push('END:VCARD', '');
     return lines.join('\r\n');
   }
@@ -189,33 +237,41 @@ function buildUpdatedVcard(
   let hasN = false;
   let hasTel = false;
   let hasOrg = false;
+  let hasShowAs = false;
 
-  const updated = lines.map((line) => {
-    if (/^(?:item\d+\.)?FN[:;]/i.test(line)) {
-      hasFn = true;
-      return `FN:${combinedName}`;
-    }
-    if (/^(?:item\d+\.)?N[:;]/i.test(line)) {
-      hasN = true;
-      return `N:;${combinedName};;;`;
-    }
-    if (/^(?:item\d+\.)?ORG[:;]/i.test(line)) {
-      hasOrg = true;
-      return `ORG:${orgClean}`;
-    }
-    if (!hasTel && /^(?:item\d+\.)?TEL[:;]/i.test(line)) {
-      hasTel = true;
-      return `TEL;TYPE=CELL:${phone}`;
-    }
-    return line;
-  });
+  const updated = lines
+    .map((line) => {
+      if (/^(?:item\d+\.)?FN[:;]/i.test(line)) {
+        hasFn = true;
+        return fnLine;
+      }
+      if (/^(?:item\d+\.)?N[:;]/i.test(line)) {
+        hasN = true;
+        return nLine;
+      }
+      if (/^(?:item\d+\.)?ORG[:;]/i.test(line)) {
+        hasOrg = true;
+        return `ORG:${orgCode}`;
+      }
+      if (/^X-ABShowAs[:;]/i.test(line)) {
+        hasShowAs = true;
+        return hasPersonName ? '' : 'X-ABShowAs:COMPANY';
+      }
+      if (!hasTel && /^(?:item\d+\.)?TEL[:;]/i.test(line)) {
+        hasTel = true;
+        return `TEL;TYPE=CELL:${phone}`;
+      }
+      return line;
+    })
+    .filter(Boolean);
 
   const endIdx = updated.findIndex((l) => /^END:VCARD$/i.test(l));
   const insertAt = endIdx === -1 ? updated.length : endIdx;
-  if (!hasFn) updated.splice(insertAt, 0, `FN:${combinedName}`);
-  if (!hasN) updated.splice(insertAt, 0, `N:;${combinedName};;;`);
+  if (!hasFn) updated.splice(insertAt, 0, fnLine);
+  if (!hasN) updated.splice(insertAt, 0, nLine);
+  if (!hasOrg) updated.splice(insertAt, 0, `ORG:${orgCode}`);
   if (!hasTel) updated.splice(insertAt, 0, `TEL;TYPE=CELL:${phone}`);
-  if (!hasOrg && orgClean) updated.splice(insertAt, 0, `ORG:${orgClean}`);
+  if (!hasShowAs && !hasPersonName) updated.splice(insertAt, 0, 'X-ABShowAs:COMPANY');
 
   return updated.join('\r\n') + '\r\n';
 }
@@ -498,7 +554,6 @@ export async function syncIcloudContacts(): Promise<{
         existingVcard,
         client.code,
         client.full_name || '',
-        client.organization || '',
         client.phone
       );
 

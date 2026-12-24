@@ -256,18 +256,25 @@ export function ClientsView({
                       {client.code}
                     </span>
                     <span className="font-semibold text-[15px] text-[#17201C] truncate">
-                      {client.full_name || client.organization || 'Adsız müştəri'}
+                      {client.full_name ||
+                        (client.organization &&
+                        client.organization.trim().toUpperCase() !== client.code.toUpperCase()
+                          ? client.organization
+                          : '') ||
+                        'Adsız müştəri'}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap mt-1">
                     <p className="font-mono text-xs text-[#646E68]">
                       {formatPhoneAz(client.phone)}
                     </p>
-                    {client.organization && client.full_name && (
-                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-[#F3EFE9] text-[#646E68] truncate max-w-[180px]">
-                        {client.organization}
-                      </span>
-                    )}
+                    {client.organization &&
+                      client.full_name &&
+                      client.organization.trim().toUpperCase() !== client.code.toUpperCase() && (
+                        <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-[#F3EFE9] text-[#646E68] truncate max-w-[180px]">
+                          {client.organization}
+                        </span>
+                      )}
                   </div>
                 </div>
 

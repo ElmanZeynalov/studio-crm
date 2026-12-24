@@ -506,7 +506,7 @@ export const db = {
   }): Promise<{ client: Client; created: boolean }> {
     const code = input.code.trim().toUpperCase();
     const fullName = input.full_name.trim();
-    const organization = (input.organization || '').trim();
+    const organization = (input.organization || code).trim();
     const phone = normalizePhone(input.phone);
 
     if (!isSupabaseConfigured()) {
@@ -874,7 +874,7 @@ export const db = {
   }): Promise<Client> {
     const code = input.code.trim().toUpperCase();
     const fullName = input.full_name.trim();
-    const organization = (input.organization || '').trim();
+    const organization = (input.organization || code).trim();
     const phone = normalizePhone(input.phone);
     const notes = (input.notes || '').trim();
     const push = input.pushToContact ?? true;
@@ -943,7 +943,11 @@ export const db = {
     };
     let contactChanged = false;
     if (patch.code !== undefined) {
-      updateFields.code = patch.code.trim().toUpperCase();
+      const nextCode = patch.code.trim().toUpperCase();
+      updateFields.code = nextCode;
+      if (patch.organization === undefined) {
+        updateFields.organization = nextCode;
+      }
       contactChanged = true;
     }
     if (patch.full_name !== undefined) {

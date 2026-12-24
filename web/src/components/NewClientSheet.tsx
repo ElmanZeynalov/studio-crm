@@ -20,7 +20,6 @@ function NewClientForm({
 }: Omit<NewClientSheetProps, 'open'>) {
   const [code, setCode] = useState(() => suggestNextClientCode(clients));
   const [fullName, setFullName] = useState('');
-  const [organization, setOrganization] = useState('');
   const [phone, setPhone] = useState('+994');
   const [notes, setNotes] = useState('');
   const [pushToContact, setPushToContact] = useState(true);
@@ -38,7 +37,7 @@ function NewClientForm({
         body: JSON.stringify({
           code: code.trim().toUpperCase(),
           full_name: fullName.trim(),
-          organization: organization.trim(),
+          organization: code.trim().toUpperCase(),
           phone: phone.trim(),
           notes: notes.trim(),
           pushToContact,
@@ -62,7 +61,9 @@ function NewClientForm({
     <form onSubmit={handleSubmit} className="space-y-4">
       <div className="grid grid-cols-3 gap-3">
         <div>
-          <label className="block text-[13px] font-semibold text-[#17201C] mb-1">M-Kod</label>
+          <label className="block text-[13px] font-semibold text-[#17201C] mb-1">
+            M-Kod (Org)
+          </label>
           <input
             type="text"
             required
@@ -97,19 +98,6 @@ function NewClientForm({
           onChange={(e) => setPhone(e.target.value)}
           placeholder="+994501234567"
           className="w-full px-3.5 py-2.5 rounded-2xl bg-white border border-[#E8E2D9] font-mono text-sm focus:outline-none focus:border-[#1E2925]"
-        />
-      </div>
-
-      <div>
-        <label className="block text-[13px] font-semibold text-[#17201C] mb-1">
-          Təşkilat / Şirkət (Organization)
-        </label>
-        <input
-          type="text"
-          value={organization}
-          onChange={(e) => setOrganization(e.target.value)}
-          placeholder="İstəyə bağlı (iPhone Contacts Organization)"
-          className="w-full px-3.5 py-2.5 rounded-2xl bg-white border border-[#E8E2D9] text-sm focus:outline-none focus:border-[#1E2925]"
         />
       </div>
 

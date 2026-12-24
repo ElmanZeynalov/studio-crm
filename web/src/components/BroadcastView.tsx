@@ -495,11 +495,20 @@ export function BroadcastView({
                       <div className="min-w-0 flex-1">
                         <span className="text-xs font-medium text-[#17201C] block truncate">
                           <span className="font-mono font-bold mr-1.5">{c.code}</span>
-                          {c.full_name || c.organization || 'Adsız'}
+                          {c.full_name ||
+                            (c.organization &&
+                            c.organization.trim().toUpperCase() !== c.code.toUpperCase()
+                              ? c.organization
+                              : '') ||
+                            'Adsız'}
                         </span>
                         <span className="font-mono text-[11px] text-[#646E68]">
                           {formatPhoneAz(c.phone)}
-                          {c.organization && c.full_name ? ` • ${c.organization}` : ''}
+                          {c.organization &&
+                          c.full_name &&
+                          c.organization.trim().toUpperCase() !== c.code.toUpperCase()
+                            ? ` • ${c.organization}`
+                            : ''}
                         </span>
                       </div>
                       <button
@@ -691,7 +700,12 @@ export function BroadcastView({
                   (job.client_id ? clientsById.get(job.client_id) : undefined) ||
                   clientsByPhoneDigits.get(job.phone.replace(/\D/g, ''));
                 const displayName =
-                  client?.full_name?.trim() || client?.organization?.trim() || 'Adsız müştəri';
+                  client?.full_name?.trim() ||
+                  (client?.organization &&
+                  client.organization.trim().toUpperCase() !== client.code.toUpperCase()
+                    ? client.organization.trim()
+                    : '') ||
+                  'Adsız müştəri';
                 return (
                   <button
                     key={job.id}

@@ -49,6 +49,9 @@ export function SettingsView({
   const [newZoneName, setNewZoneName] = useState('');
   const [newZonePrice, setNewZonePrice] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
+  const [migratingOrg, setMigratingOrg] = useState(false);
+  const [confirmMigrate, setConfirmMigrate] = useState(false);
+  const [migrationStatus, setMigrationStatus] = useState('');
   const [notice, setNotice] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -156,6 +159,61 @@ export function SettingsView({
       await onRefreshAll();
     } else {
       setNotice(data.error || 'iCloud sinxron xətası');
+    }
+  };
+
+  const handleMigrateMCodeToOrg = async () => {
+    setConfirmMigrate(false);
+    setMigratingOrg(true);
+    setNotice('');
+    let totalMigrated = 0;
+    let totalFoundFirst = 0;
+    const allErrors: string[] = [];
+
+    try {
+      for (let round = 0; round < 35; round++) {
+        setMigrationStatus(
+          totalFoundFirst > 0
+            ? `Köçürülür: ${totalMigrated} tamamlandı...`
+            : 'iPhone iCloud kontaktları analiz edilir...'
+        );
+        const res = await fetch('/api/contacts/icloud', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'migrate_m_to_org', limit: 30 }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setNotice(data.error || 'Köçürmə xətası');
+          break;
+        }
+        if (round === 0) totalFoundFirst = data.totalFound || 0;
+        totalMigrated += data.migrated || 0;
+        if (Array.isArray(data.errors) && data.errors.length > 0) {
+          allErrors.push(...data.errors);
+        }
+        setMigrationStatus(
+          `Köçürülür: ${totalMigrated} tamamlandı • Qalan: ${data.remaining || 0}`
+        );
+        if (data.done || (data.migrated === 0 && (data.remaining || 0) === 0)) {
+          break;
+        }
+        if (data.migrated === 0 && (data.errors?.length || 0) > 0) {
+          break;
+        }
+      }
+
+      setNotice(
+        allErrors.length > 0
+          ? `Köçürmə bitdi: ${totalMigrated} kontakt yeniləndi, ${allErrors.length} xəta (${allErrors.slice(0, 3).join(', ')})`
+          : `Tamamlandı! ${totalMigrated} kontaktda M-Kod Ad hissədən silinib Organization-a yazıldı.`
+      );
+      await onRefreshAll();
+    } catch {
+      setNotice('Köçürmə zamanı şəbəkə xətası');
+    } finally {
+      setMigratingOrg(false);
+      setMigrationStatus('');
     }
   };
 
@@ -423,11 +481,57 @@ export function SettingsView({
           )}
           <button
             type="button"
+            disabled={migratingOrg}
             onClick={handleIcloudNow}
-            className="w-full py-2.5 rounded-xl bg-[#F3EFE9] text-[#17201C] text-xs font-semibold flex items-center justify-center gap-1.5"
+            className="w-full py-2.5 rounded-xl bg-[#F3EFE9] text-[#17201C] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
           >
             <RefreshCw className="w-3.5 h-3.5" /> İndi iCloud Sinxron Et
           </button>
+
+          <div className="p-3 rounded-xl bg-[#FAF8F5] border border-[#E8E2D9] space-y-2">
+            <p className="text-[11px] font-semibold text-[#17201C]">
+              M-Kodları Ad hissədən Organization-a köçür
+            </p>
+            <p className="text-[11px] text-[#646E68]">
+              iPhone Contacts-da Ad hissədə yazılmış bütün <code>M...</code> kodlarını təmizləyib
+              hər kontaktın <strong>Organization (Şirkət)</strong> sahəsinə keçirir.
+            </p>
+            {migrationStatus && (
+              <p className="text-[11px] font-semibold text-[#8E6234]">{migrationStatus}</p>
+            )}
+            {confirmMigrate ? (
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <span className="text-[11px] font-semibold text-[#8E6234]">
+                  iPhone kontaktları yenilənsin?
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmMigrate(false)}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-[#E8E2D9] text-[11px] font-semibold min-block-size-0"
+                  >
+                    Ləğv et
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleMigrateMCodeToOrg()}
+                    className="px-3 py-1.5 rounded-lg bg-[#1E2925] text-white text-[11px] font-semibold min-block-size-0"
+                  >
+                    Bəli, Köçür
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={migratingOrg}
+                onClick={() => setConfirmMigrate(true)}
+                className="w-full py-2 rounded-xl bg-[#FBF4EB] border border-[#EED9BF] text-[#8E6234] text-xs font-semibold disabled:opacity-50"
+              >
+                {migratingOrg ? 'Köçürülür...' : 'M-Kodları Organization-a Köçür'}
+              </button>
+            )}
+          </div>
         </div>
 
         <button

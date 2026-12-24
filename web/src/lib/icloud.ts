@@ -1,7 +1,12 @@
 import { XMLParser } from 'fast-xml-parser';
 import crypto from 'crypto';
 import { db } from './db';
-import { decodeXmlEntities, parseSingleVcard } from './contactParser';
+import {
+  buildVcardNameLines,
+  decodeXmlEntities,
+  inspectVcardForMigration,
+  parseSingleVcard,
+} from './contactParser';
 
 const parser = new XMLParser({
   ignoreAttributes: false,
@@ -20,11 +25,10 @@ function buildUpdatedVcard(
   existingVcard: string | null,
   code: string,
   fullName: string,
-  organization: string,
   phone: string
 ): string {
-  const combinedName = [code.trim(), fullName.trim()].filter(Boolean).join(' ');
-  const orgClean = organization.trim();
+  const orgCode = code.trim().toUpperCase();
+  const { fnLine, nLine, hasPersonName } = buildVcardNameLines(fullName, orgCode);
 
   if (!existingVcard) {
     const uid = crypto.randomUUID();
@@ -32,11 +36,12 @@ function buildUpdatedVcard(
       'BEGIN:VCARD',
       'VERSION:3.0',
       `UID:${uid}`,
-      `FN:${combinedName}`,
-      `N:;${combinedName};;;`,
+      fnLine,
+      nLine,
+      `ORG:${orgCode}`,
       `TEL;TYPE=CELL:${phone}`,
     ];
-    if (orgClean) lines.push(`ORG:${orgClean}`);
+    if (!hasPersonName) lines.push('X-ABShowAs:COMPANY');
     lines.push('END:VCARD', '');
     return lines.join('\r\n');
   }
@@ -46,33 +51,41 @@ function buildUpdatedVcard(
   let hasN = false;
   let hasTel = false;
   let hasOrg = false;
+  let hasShowAs = false;
 
-  const updated = lines.map((line) => {
-    if (/^(?:item\d+\.)?FN[:;]/i.test(line)) {
-      hasFn = true;
-      return `FN:${combinedName}`;
-    }
-    if (/^(?:item\d+\.)?N[:;]/i.test(line)) {
-      hasN = true;
-      return `N:;${combinedName};;;`;
-    }
-    if (/^(?:item\d+\.)?ORG[:;]/i.test(line)) {
-      hasOrg = true;
-      return `ORG:${orgClean}`;
-    }
-    if (!hasTel && /^(?:item\d+\.)?TEL[:;]/i.test(line)) {
-      hasTel = true;
-      return `TEL;TYPE=CELL:${phone}`;
-    }
-    return line;
-  });
+  const updated = lines
+    .map((line) => {
+      if (/^(?:item\d+\.)?FN[:;]/i.test(line)) {
+        hasFn = true;
+        return fnLine;
+      }
+      if (/^(?:item\d+\.)?N[:;]/i.test(line)) {
+        hasN = true;
+        return nLine;
+      }
+      if (/^(?:item\d+\.)?ORG[:;]/i.test(line)) {
+        hasOrg = true;
+        return `ORG:${orgCode}`;
+      }
+      if (/^X-ABShowAs[:;]/i.test(line)) {
+        hasShowAs = true;
+        return hasPersonName ? '' : 'X-ABShowAs:COMPANY';
+      }
+      if (!hasTel && /^(?:item\d+\.)?TEL[:;]/i.test(line)) {
+        hasTel = true;
+        return `TEL;TYPE=CELL:${phone}`;
+      }
+      return line;
+    })
+    .filter(Boolean);
 
   const endIdx = updated.findIndex((l) => /^END:VCARD$/i.test(l));
   const insertAt = endIdx === -1 ? updated.length : endIdx;
-  if (!hasFn) updated.splice(insertAt, 0, `FN:${combinedName}`);
-  if (!hasN) updated.splice(insertAt, 0, `N:;${combinedName};;;`);
+  if (!hasFn) updated.splice(insertAt, 0, fnLine);
+  if (!hasN) updated.splice(insertAt, 0, nLine);
+  if (!hasOrg) updated.splice(insertAt, 0, `ORG:${orgCode}`);
   if (!hasTel) updated.splice(insertAt, 0, `TEL;TYPE=CELL:${phone}`);
-  if (!hasOrg && orgClean) updated.splice(insertAt, 0, `ORG:${orgClean}`);
+  if (!hasShowAs && !hasPersonName) updated.splice(insertAt, 0, 'X-ABShowAs:COMPANY');
 
   return updated.join('\r\n') + '\r\n';
 }
@@ -279,7 +292,6 @@ export async function syncIcloudContactsDirect(): Promise<{
         existingVcard,
         client.code,
         client.full_name || '',
-        client.organization || '',
         client.phone
       );
 
@@ -322,4 +334,160 @@ export async function syncIcloudContactsDirect(): Promise<{
 
   await db.touchIcloudSyncAt();
   return { ok: true, pushed, pulled };
+}
+
+/**
+ * Mövcud iPhone iCloud kontaktlarında Ad/Soyad içində olan M-Kodları (məs: M192)
+ * Ad sahəsindən silib Organization (Şirkət) sahəsinə köçürür.
+ * Vercel timeout-a düşməmək üçün paketlərlə (limit=30) işləyir.
+ */
+export async function migrateIcloudMCodeToOrg(limit = 30): Promise<{
+  ok: boolean;
+  skipped?: boolean;
+  migrated: number;
+  remaining: number;
+  totalFound: number;
+  done: boolean;
+  errors: string[];
+}> {
+  const { appleId, appPassword } = await db.getIcloudCredentials();
+  if (!appleId || !appPassword) {
+    return { ok: true, skipped: true, migrated: 0, remaining: 0, totalFound: 0, done: true, errors: [] };
+  }
+
+  const authHeader = 'Basic ' + Buffer.from(`${appleId}:${appPassword}`).toString('base64');
+  const addressbookUrl = await discoverAddressbookUrl(authHeader);
+
+  const reportRes = await davRequest(
+    addressbookUrl,
+    'REPORT',
+    authHeader,
+    `<?xml version="1.0" encoding="utf-8" ?>
+     <card:addressbook-query xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">
+       <d:prop>
+         <d:getetag />
+         <card:address-data />
+       </d:prop>
+     </card:addressbook-query>`,
+    { Depth: '1' }
+  );
+
+  if (!reportRes.ok && reportRes.status !== 207) {
+    throw new Error(`iCloud kontakt oxuma xətası (${reportRes.status})`);
+  }
+
+  const parsedXml = parser.parse(reportRes.text);
+  const responses = asArray(parsedXml?.multistatus?.response);
+
+  const candidates: {
+    href: string;
+    etag: string | null;
+    rawVcard: string;
+    code: string;
+    cleanFullName: string;
+    phone: string;
+  }[] = [];
+
+  for (const item of responses) {
+    const href = item?.href ? resolveUrl(addressbookUrl, item.href) : null;
+    const propstats = asArray(item?.propstat);
+    const propWithData = propstats.find((ps) => ps?.prop?.['address-data'])?.prop;
+    const etag = propWithData?.getetag || propstats[0]?.prop?.getetag || null;
+    const vcard = propWithData?.['address-data'];
+    if (!href || typeof vcard !== 'string') continue;
+
+    const info = inspectVcardForMigration(vcard);
+    if (!info || !info.needsMigration) continue;
+
+    candidates.push({
+      href,
+      etag,
+      rawVcard: vcard,
+      code: info.code,
+      cleanFullName: info.cleanFullName,
+      phone: info.phone,
+    });
+  }
+
+  const batch = candidates.slice(0, Math.max(1, Math.min(40, limit)));
+  const errors: string[] = [];
+  const updatedSyncRows: {
+    code: string;
+    fullName: string;
+    organization: string;
+    phone: string;
+    href: string;
+    etag: string | null;
+  }[] = [];
+  let migrated = 0;
+
+  const CHUNK = 8;
+  for (let i = 0; i < batch.length; i += CHUNK) {
+    const slice = batch.slice(i, i + CHUNK);
+    await Promise.all(
+      slice.map(async (c) => {
+        try {
+          const vcardBody = buildUpdatedVcard(
+            c.rawVcard,
+            c.code,
+            c.cleanFullName,
+            c.phone
+          );
+          const putHeaders: Record<string, string> = {
+            Authorization: authHeader,
+            'Content-Type': 'text/vcard; charset=utf-8',
+          };
+          if (c.etag) putHeaders['If-Match'] = c.etag;
+
+          let putRes = await fetch(c.href, {
+            method: 'PUT',
+            headers: putHeaders,
+            body: vcardBody,
+            signal: AbortSignal.timeout(8000),
+          });
+          if (putRes.status === 412) {
+            delete putHeaders['If-Match'];
+            putRes = await fetch(c.href, {
+              method: 'PUT',
+              headers: putHeaders,
+              body: vcardBody,
+              signal: AbortSignal.timeout(8000),
+            });
+          }
+
+          if (putRes.ok || putRes.status === 201 || putRes.status === 204) {
+            const newEtag = putRes.headers.get('etag') || c.etag;
+            migrated++;
+            updatedSyncRows.push({
+              code: c.code,
+              fullName: c.cleanFullName,
+              organization: c.code,
+              phone: c.phone,
+              href: c.href,
+              etag: newEtag,
+            });
+          } else {
+            errors.push(`${c.code}: HTTP ${putRes.status}`);
+          }
+        } catch (err) {
+          errors.push(`${c.code}: ${err instanceof Error ? err.message : 'Xəta'}`);
+        }
+      })
+    );
+  }
+
+  if (updatedSyncRows.length > 0) {
+    await db.syncPulledIcloudContactsBulk(updatedSyncRows);
+    await db.touchIcloudSyncAt();
+  }
+
+  const remaining = Math.max(0, candidates.length - batch.length);
+  return {
+    ok: true,
+    migrated,
+    remaining,
+    totalFound: candidates.length,
+    done: remaining === 0,
+    errors,
+  };
 }

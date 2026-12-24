@@ -291,7 +291,11 @@ function SessionForm({
                 </div>
                 <p className="text-xs text-[#646E68] mt-0.5">
                   {formatPhoneAz(selectedClient.phone)}
-                  {selectedClient.organization ? ` • ${selectedClient.organization}` : ''}
+                  {selectedClient.organization &&
+                  selectedClient.organization.trim().toUpperCase() !==
+                    selectedClient.code.toUpperCase()
+                    ? ` • ${selectedClient.organization}`
+                    : ''}
                 </p>
               </div>
               <button

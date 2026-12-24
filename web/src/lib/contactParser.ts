@@ -101,7 +101,53 @@ export interface ParsedVcfContact {
   phone: string;
 }
 
-export function parseSingleVcard(vcardText: string): ParsedVcfContact | null {
+export interface VcardMigrationInfo {
+  code: string;
+  cleanFullName: string;
+  existingOrg: string;
+  phone: string;
+  needsMigration: boolean;
+}
+
+function stripLeadingCode(text: string, code: string): string {
+  const cleaned = text.trim();
+  const match = cleaned.match(/^(M\d+[A-Za-z0-9_-]*)\b(.*)$/i);
+  if (match && match[1].toUpperCase() === code.toUpperCase()) {
+    return match[2].trim();
+  }
+  return cleaned;
+}
+
+export function buildVcardNameLines(
+  fullName: string,
+  fallbackFn: string
+): { fnLine: string; nLine: string; hasPersonName: boolean } {
+  const clean = fullName.trim().replace(/\s+/g, ' ');
+  if (!clean) {
+    return {
+      fnLine: `FN:${fallbackFn}`,
+      nLine: 'N:;;;;',
+      hasPersonName: false,
+    };
+  }
+  const parts = clean.split(' ');
+  if (parts.length >= 2) {
+    const last = parts[parts.length - 1];
+    const first = parts.slice(0, -1).join(' ');
+    return {
+      fnLine: `FN:${clean}`,
+      nLine: `N:${last};${first};;;`,
+      hasPersonName: true,
+    };
+  }
+  return {
+    fnLine: `FN:${clean}`,
+    nLine: `N:;${clean};;;`,
+    hasPersonName: true,
+  };
+}
+
+function extractRawVcardFields(vcardText: string) {
   const unfolded = decodeXmlEntities(vcardText)
     .replace(/=\r\n/g, '')
     .replace(/=\n/g, '')
@@ -110,6 +156,7 @@ export function parseSingleVcard(vcardText: string): ParsedVcfContact | null {
   const lines = unfolded.split(/\r?\n/);
 
   let fn = '';
+  let nRaw = '';
   let nField = '';
   let org = '';
   const telCandidates: { meta: string; phone: string }[] = [];
@@ -118,13 +165,13 @@ export function parseSingleVcard(vcardText: string): ParsedVcfContact | null {
     if (/^(?:item\d+\.)?FN[:;]/i.test(line)) {
       fn = unescapeVcardText(extractVcardPropertyRaw(line).rawVal);
     } else if (/^(?:item\d+\.)?N[:;]/i.test(line)) {
-      const parts = extractVcardPropertyRaw(line).rawVal.split(/(?<!\\);/);
-      const assembled = [parts[3], parts[1], parts[2], parts[0], parts[4]]
+      nRaw = extractVcardPropertyRaw(line).rawVal;
+      const parts = nRaw.split(/(?<!\\);/);
+      nField = [parts[3], parts[1], parts[2], parts[0], parts[4]]
         .map((p) => (p ? unescapeVcardText(p) : ''))
         .filter(Boolean)
         .join(' ')
         .trim();
-      nField = assembled;
     } else if (/^(?:item\d+\.)?ORG[:;]/i.test(line)) {
       const parts = extractVcardPropertyRaw(line).rawVal.split(/(?<!\\);/);
       org = parts
@@ -139,29 +186,63 @@ export function parseSingleVcard(vcardText: string): ParsedVcfContact | null {
     }
   }
 
+  const preferredTel =
+    telCandidates.find((t) => t.meta.includes('PREF')) ||
+    telCandidates.find((t) => t.meta.includes('CELL')) ||
+    telCandidates[0];
+
+  return { fn, nRaw, nField, org, preferredTel };
+}
+
+export function inspectVcardForMigration(vcardText: string): VcardMigrationInfo | null {
+  const { fn, nRaw, nField, org, preferredTel } = extractRawVcardFields(vcardText);
+  if (!preferredTel) return null;
+
+  const parsedOrg = org ? splitCodeAndName(org) : null;
   const parsedFn = fn ? splitCodeAndName(fn) : null;
   const parsedN = nField ? splitCodeAndName(nField) : null;
-  const parsed =
+  const parsedFromName =
     parsedFn && parsedN
       ? parsedN.fullName.length > parsedFn.fullName.length
         ? parsedN
         : parsedFn
       : parsedFn || parsedN;
 
-  if (!parsed) return null;
+  const code = parsedOrg?.code || parsedFromName?.code;
+  if (!code) return null;
 
-  const preferredTel =
-    telCandidates.find((t) => t.meta.includes('PREF')) ||
-    telCandidates.find((t) => t.meta.includes('CELL')) ||
-    telCandidates[0];
+  let cleanFullName = '';
+  if (parsedFromName && parsedFromName.code === code) {
+    cleanFullName = parsedFromName.fullName;
+  } else {
+    const rawCandidate = nField || fn;
+    cleanFullName = stripLeadingCode(rawCandidate, code);
+    if (cleanFullName.toUpperCase() === code.toUpperCase()) cleanFullName = '';
+  }
 
-  if (!preferredTel) return null;
+  const orgIsExactCode = org.trim().toUpperCase() === code;
+  const nHasCode = /\bM\d+/i.test(nRaw.replace(/;/g, ' '));
+  const fnHasCodeWhenNamed = cleanFullName !== '' && /^M\d+\b/i.test(fn);
+  const needsMigration = !orgIsExactCode || nHasCode || fnHasCodeWhenNamed;
 
   return {
-    code: parsed.code,
-    fullName: parsed.fullName,
-    organization: org,
+    code,
+    cleanFullName,
+    existingOrg: org,
     phone: preferredTel.phone,
+    needsMigration,
+  };
+}
+
+export function parseSingleVcard(vcardText: string): ParsedVcfContact | null {
+  const info = inspectVcardForMigration(vcardText);
+  if (!info) return null;
+
+  return {
+    code: info.code,
+    fullName: info.cleanFullName,
+    organization: info.code,
+    phone: info.phone,
   };
 }
 
