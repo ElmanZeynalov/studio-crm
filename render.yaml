@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: lazer-gateway
+    runtime: node
+    plan: free
+    rootDir: gateway
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: GATEWAY_SECRET
+        sync: false
+      - key: TIMEZONE
+        value: Asia/Baku

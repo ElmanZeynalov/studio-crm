@@ -2,6 +2,9 @@
   "name": "lazer-gateway",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "description": "24/7 WhatsApp QR Gateway (Baileys), Day 10/13 Reminder Scheduler & 2-Way iCloud CardDAV Sync",
   "scripts": {
     "dev": "tsx watch src/index.ts",
