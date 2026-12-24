@@ -9,9 +9,15 @@ export async function GET() {
   }
   const settings = await db.getSettings();
   let gatewayLive: unknown = null;
+  let gatewayError: string | null = null;
   if (isGatewayConfigured()) {
     const res = await callGateway('/status', { method: 'GET' });
-    if (res.ok) gatewayLive = res.data;
+    if (res.ok) {
+      gatewayLive = res.data;
+    } else {
+      gatewayError = res.error || 'Gateway /status xətası';
+      console.error('[api/whatsapp] GET /status xətası:', gatewayError);
+    }
   }
   return NextResponse.json({
     gatewayConfigured: isGatewayConfigured(),
@@ -20,6 +26,7 @@ export async function GET() {
     wa_phone: settings.wa_phone,
     wa_last_seen_at: settings.wa_last_seen_at,
     gatewayLive,
+    gatewayError,
   });
 }
 
@@ -40,15 +47,24 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(res, { status: res.ok ? 200 : 400 });
   }
 
+  if (action === 'process_now') {
+    const res = await callGateway('/jobs/process', { method: 'POST' });
+    if (!res.ok) {
+      console.error('[api/whatsapp] process_now xətası:', res.error);
+    }
+    return NextResponse.json(res, { status: res.ok ? 200 : 400 });
+  }
+
   if (action === 'queue_job' && body.jobId) {
     const job = await db.updateWhatsappJob(String(body.jobId), {
       status: 'queued',
       scheduled_for: new Date().toISOString(),
     });
+    let gatewayResult = null;
     if (isGatewayConfigured()) {
-      void callGateway('/jobs/process', { method: 'POST' });
+      gatewayResult = await callGateway('/jobs/process', { method: 'POST' });
     }
-    return NextResponse.json({ job });
+    return NextResponse.json({ job, gatewayResult });
   }
 
   if (action === 'mark_sent' && body.jobId) {

@@ -21,14 +21,19 @@ export async function callGateway(
           : {}),
       },
       body: options.body ? JSON.stringify(options.body) : undefined,
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(15000),
     });
     const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      console.error(`[gateway-client] ${endpoint} HTTP ${res.status}:`, data);
+    }
     return { ok: res.ok, data, error: res.ok ? undefined : data?.error || `HTTP ${res.status}` };
   } catch (err) {
+    const message = err instanceof Error ? err.message : 'Gateway əlçatan deyil';
+    console.error(`[gateway-client] ${endpoint} exception:`, message);
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Gateway əlçatan deyil',
+      error: message,
     };
   }
 }

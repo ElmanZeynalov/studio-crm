@@ -23,7 +23,11 @@ export async function useSupabaseAuthState(): Promise<{
       .eq('key', key)
       .maybeSingle();
 
-    if (error || !data) return null;
+    if (error) {
+      console.error('[authState] readData error:', key, error.message);
+      return null;
+    }
+    if (!data) return null;
     return JSON.parse(JSON.stringify(data.value), BufferJSON.reviver);
   };
 
@@ -36,12 +40,8 @@ export async function useSupabaseAuthState(): Promise<{
         { onConflict: 'key' }
       );
     if (error) {
-      console.error('[authState] writeData error:', error.message);
+      console.error('[authState] writeData error:', key, error.message);
     }
-  };
-
-  const removeData = async (key: string): Promise<void> => {
-    await supabase.from('wa_auth_state').delete().eq('key', key);
   };
 
   const creds: AuthenticationCreds =
@@ -53,28 +53,64 @@ export async function useSupabaseAuthState(): Promise<{
       keys: {
         get: async (type, ids) => {
           const result: { [id: string]: SignalDataTypeMap[typeof type] } = {};
-          await Promise.all(
-            ids.map(async (id) => {
-              const value = await readData(`${type}-${id}`);
-              if (value) {
-                result[id] = value as SignalDataTypeMap[typeof type];
-              }
-            })
-          );
+          if (ids.length === 0) return result;
+          const dbKeys = ids.map((id) => `${type}-${id}`);
+          const { data, error } = await supabase
+            .from('wa_auth_state')
+            .select('key, value')
+            .in('key', dbKeys);
+          if (error) {
+            console.error('[authState] keys.get error:', type, error.message);
+            return result;
+          }
+          const prefix = `${type}-`;
+          for (const row of data || []) {
+            const id = String(row.key).slice(prefix.length);
+            result[id] = JSON.parse(
+              JSON.stringify(row.value),
+              BufferJSON.reviver
+            ) as SignalDataTypeMap[typeof type];
+          }
           return result;
         },
         set: async (data) => {
-          const tasks: Promise<void>[] = [];
+          const nowIso = new Date().toISOString();
+          const toUpsert: { key: string; value: unknown; updated_at: string }[] = [];
+          const toDelete: string[] = [];
           for (const category in data) {
             const categoryData = data[category as keyof typeof data];
             if (!categoryData) continue;
             for (const id in categoryData) {
               const value = categoryData[id];
               const key = `${category}-${id}`;
-              tasks.push(value ? writeData(key, value) : removeData(key));
+              if (value) {
+                toUpsert.push({
+                  key,
+                  value: JSON.parse(JSON.stringify(value, BufferJSON.replacer)),
+                  updated_at: nowIso,
+                });
+              } else {
+                toDelete.push(key);
+              }
             }
           }
-          await Promise.all(tasks);
+          if (toUpsert.length > 0) {
+            const { error } = await supabase
+              .from('wa_auth_state')
+              .upsert(toUpsert, { onConflict: 'key' });
+            if (error) {
+              console.error('[authState] keys.set upsert error:', error.message);
+            }
+          }
+          if (toDelete.length > 0) {
+            const { error } = await supabase
+              .from('wa_auth_state')
+              .delete()
+              .in('key', toDelete);
+            if (error) {
+              console.error('[authState] keys.set delete error:', error.message);
+            }
+          }
         },
       },
     },

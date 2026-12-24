@@ -1,8 +1,10 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
+  RefreshCw,
   Search,
   Send,
   ShieldCheck,
@@ -23,6 +25,21 @@ interface BroadcastViewProps {
   initialMessage?: string | null;
   onSelectClient: (client: Client) => void;
   onRefreshAll: () => Promise<void>;
+}
+
+interface GatewayDiagnostics {
+  gatewayConfigured: boolean;
+  wa_status: string;
+  wa_phone: string | null;
+  gatewayError: string | null;
+  gatewayLive: {
+    status?: string;
+    phone?: string | null;
+    processingQueue?: boolean;
+    lastError?: string | null;
+    lastRunAt?: string | null;
+    recentLogs?: string[];
+  } | null;
 }
 
 type AudienceMode = 'all' | 'dormant_60' | 'non_active_correction' | 'custom';
@@ -56,8 +73,10 @@ export function BroadcastView({
       'Salam, {{ad}}! Bayram kampaniyamız başladı — bütün nahiyələrdə xüsusi endirimlərdən yararlanmaq üçün yazın.'
   );
   const [sending, setSending] = useState(false);
+  const [probing, setProbing] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [gatewayDebug, setGatewayDebug] = useState<GatewayDiagnostics | null>(null);
 
   const dormantTwoMonthsClients = useMemo(
     () => computeSalonAnalytics(clients, sessions, 'all', 60).dormantClients,
@@ -110,13 +129,65 @@ export function BroadcastView({
       .slice(0, 30);
   }, [allBroadcastJobs]);
 
+  const fetchGatewayDiagnostics = useCallback(async () => {
+    try {
+      const res = await fetch('/api/whatsapp', { cache: 'no-store' });
+      const data = (await res.json()) as GatewayDiagnostics;
+      setGatewayDebug(data);
+      if (data.gatewayError || data.gatewayLive?.lastError) {
+        console.error('[WhatsApp Gateway Xəta]', {
+          gatewayConfigured: data.gatewayConfigured,
+          wa_status: data.wa_status,
+          gatewayError: data.gatewayError,
+          liveLastError: data.gatewayLive?.lastError,
+          liveStatus: data.gatewayLive?.status,
+          recentLogs: data.gatewayLive?.recentLogs,
+        });
+      } else {
+        console.info('[WhatsApp Gateway Debug]', {
+          gatewayConfigured: data.gatewayConfigured,
+          wa_status: data.wa_status,
+          liveStatus: data.gatewayLive?.status,
+          phone: data.gatewayLive?.phone || data.wa_phone,
+          processingQueue: data.gatewayLive?.processingQueue,
+          lastRunAt: data.gatewayLive?.lastRunAt,
+          recentLogs: data.gatewayLive?.recentLogs,
+        });
+      }
+    } catch (err) {
+      console.error('[WhatsApp Gateway Debug] /api/whatsapp xətası:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void fetchGatewayDiagnostics();
+    }, 0);
+    return () => clearTimeout(t);
+  }, [fetchGatewayDiagnostics]);
+
+  useEffect(() => {
+    const failed = allBroadcastJobs.filter((j) => j.status === 'failed');
+    if (failed.length > 0) {
+      console.warn(
+        '[WhatsApp Uğursuz Mesajlar]',
+        failed.slice(0, 10).map((f) => ({
+          phone: f.phone,
+          error: f.error_message,
+          created_at: f.created_at,
+        }))
+      );
+    }
+  }, [allBroadcastJobs]);
+
   useEffect(() => {
     if (queuedCount === 0) return;
     const timer = setInterval(() => {
       void onRefreshAll();
+      void fetchGatewayDiagnostics();
     }, 5000);
     return () => clearInterval(timer);
-  }, [queuedCount, onRefreshAll]);
+  }, [queuedCount, onRefreshAll, fetchGatewayDiagnostics]);
 
   const previewSample = useMemo(() => {
     const sample = targetClients[0] || clients[0];
@@ -151,32 +222,79 @@ export function BroadcastView({
     setError('');
     setNotice('');
     try {
+      const payload = {
+        message,
+        clientIds: targetClients.map((c) => c.id),
+      };
+      console.info('[WhatsApp Broadcast] Göndərilir:', {
+        count: payload.clientIds.length,
+        gatewayConnected,
+      });
       const res = await fetch('/api/broadcast', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message,
-          clientIds: targetClients.map((c) => c.id),
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
+      console.info('[WhatsApp Broadcast] API cavabı:', data);
+
       if (!res.ok) {
+        console.error('[WhatsApp Broadcast Xəta]', data);
         setError(data.error || 'Göndəriş xətası');
         return;
       }
-      setNotice(
-        `${data.queuedCount} müştəriyə mesaj növbəyə alındı. Gateway onları 20–45 san fasilə ilə göndərəcək.`
-      );
-      await onRefreshAll();
+
+      if (data.gatewayResult && !data.gatewayResult.ok) {
+        console.error('[WhatsApp Gateway Tetikleme Xətası]', data.gatewayResult);
+        setError(
+          `Növbəyə yazıldı (${data.queuedCount}), amma Gateway cavab vermədi: ${
+            data.gatewayResult.error || 'Naməlum xəta'
+          }`
+        );
+      } else {
+        setNotice(
+          `${data.queuedCount} müştəriyə mesaj növbəyə alındı. Gateway onları 20–45 san fasilə ilə göndərəcək.`
+        );
+      }
+      await Promise.all([onRefreshAll(), fetchGatewayDiagnostics()]);
+    } catch (err) {
+      console.error('[WhatsApp Broadcast Exception]', err);
+      setError('Şəbəkə xətası');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleProcessNow = async () => {
+    setProbing(true);
+    setError('');
+    try {
+      const res = await fetch('/api/whatsapp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'process_now' }),
+      });
+      const data = await res.json();
+      console.info('[WhatsApp Process Now] Cavab:', data);
+      if (!res.ok || !data.ok) {
+        console.error('[WhatsApp Process Now Xəta]', data);
+        setError(`Gateway xətası: ${data.error || 'Cavab alınmadı'}`);
+      } else {
+        setNotice('Gateway növbəni işləməyə başladı.');
+      }
+      await Promise.all([onRefreshAll(), fetchGatewayDiagnostics()]);
+    } catch (err) {
+      console.error('[WhatsApp Process Now Exception]', err);
+      setError('Gateway sorğusu alınmadı');
+    } finally {
+      setProbing(false);
     }
   };
 
   const handleStopQueue = async () => {
     await fetch('/api/broadcast', { method: 'DELETE' });
     setNotice('Növbədəki toplu göndəriş dayandırıldı.');
-    await onRefreshAll();
+    await Promise.all([onRefreshAll(), fetchGatewayDiagnostics()]);
   };
 
   return (
@@ -411,24 +529,55 @@ export function BroadcastView({
         </div>
       </form>
 
+      {(gatewayDebug?.gatewayError || gatewayDebug?.gatewayLive?.lastError) && (
+        <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-1">
+          <div className="flex items-center gap-1.5 font-bold">
+            <AlertTriangle className="w-4 h-4 shrink-0" /> Gateway Diaqnostika Xətası
+          </div>
+          {gatewayDebug.gatewayError && <p>Bağlantı: {gatewayDebug.gatewayError}</p>}
+          {gatewayDebug.gatewayLive?.lastError && (
+            <p>Son xəta: {gatewayDebug.gatewayLive.lastError}</p>
+          )}
+        </div>
+      )}
+
       {/* Son Göndəriş Tarixçəsi */}
       {recentBroadcastJobs.length > 0 && (
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="text-xs font-bold uppercase tracking-wider text-[#646E68]">
               Son Toplu Mesaj Tarixçəsi
             </h2>
-            <span className="text-xs text-[#646E68]">
-              Göndərildi: <strong>{sentCount}</strong>
-              {failedCount > 0 ? (
-                <>
-                  {' '}
-                  • Xəta: <strong className="text-rose-600">{failedCount}</strong>
-                </>
-              ) : null}{' '}
-              • Gözləyir: <strong>{queuedCount}</strong>
-            </span>
+            <div className="flex items-center gap-2">
+              {queuedCount > 0 && (
+                <button
+                  type="button"
+                  disabled={probing}
+                  onClick={handleProcessNow}
+                  className="px-2.5 py-1 rounded-lg bg-[#F3EFE9] text-[#17201C] text-[11px] font-semibold flex items-center gap-1 min-block-size-0"
+                >
+                  <RefreshCw className={`w-3 h-3 ${probing ? 'animate-spin' : ''}`} />
+                  İndi Yoxla
+                </button>
+              )}
+              <span className="text-xs text-[#646E68]">
+                Göndərildi: <strong>{sentCount}</strong>
+                {failedCount > 0 ? (
+                  <>
+                    {' '}
+                    • Xəta: <strong className="text-rose-600">{failedCount}</strong>
+                  </>
+                ) : null}{' '}
+                • Gözləyir: <strong>{queuedCount}</strong>
+              </span>
+            </div>
           </div>
+          {gatewayDebug?.gatewayLive?.recentLogs &&
+            gatewayDebug.gatewayLive.recentLogs.length > 0 && (
+              <div className="px-3 py-2 rounded-xl bg-[#F3EFE9]/70 font-mono text-[10px] text-[#646E68] truncate">
+                {gatewayDebug.gatewayLive.recentLogs[0]}
+              </div>
+            )}
           <div className="space-y-1.5">
             {recentBroadcastJobs.slice(0, 10).map((job) => (
               <div

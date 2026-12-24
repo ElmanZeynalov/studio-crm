@@ -51,8 +51,9 @@ app.post('/whatsapp/logout', requireSecret, async (_req, res) => {
 });
 
 app.post('/jobs/process', requireSecret, async (_req, res) => {
+  console.log('[gateway] POST /jobs/process çağırıldı');
   void processWhatsappQueue();
-  res.json({ ok: true });
+  res.json({ ok: true, state: getWaState() });
 });
 
 app.post('/sync/icloud', requireSecret, async (_req, res) => {

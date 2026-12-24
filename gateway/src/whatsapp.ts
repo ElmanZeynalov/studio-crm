@@ -1,4 +1,5 @@
 import makeWASocket, {
+  Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
   WASocket,
@@ -18,9 +19,39 @@ let isProcessingQueue = false;
 let isStarting = false;
 let isShuttingDown = false;
 let reconnectTimer: NodeJS.Timeout | null = null;
+let lastError: string | null = null;
+let lastRunAt: string | null = null;
+const recentLogs: string[] = [];
+
+function pushLog(msg: string, isError = false) {
+  const line = `[${new Date().toISOString()}] ${msg}`;
+  recentLogs.unshift(line);
+  if (recentLogs.length > 50) recentLogs.length = 50;
+  if (isError) {
+    lastError = msg;
+    console.error(line);
+  } else {
+    console.log(line);
+  }
+}
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${label}: Timed Out (${ms}ms)`)), ms);
+    promise
+      .then((v) => {
+        clearTimeout(t);
+        resolve(v);
+      })
+      .catch((err) => {
+        clearTimeout(t);
+        reject(err);
+      });
+  });
 }
 
 function randomDelayMs(): number {
@@ -30,8 +61,11 @@ function randomDelayMs(): number {
 }
 
 export function normalizeWhatsappJid(phone: string): string {
-  const digits = phone.replace(/\D/g, '');
-  let normalized = digits;
+  let normalized = phone.replace(/\D/g, '');
+  if (normalized.startsWith('00')) normalized = normalized.slice(2);
+  if (normalized.startsWith('9940') && normalized.length >= 13) {
+    normalized = '994' + normalized.slice(4);
+  }
   if (normalized.startsWith('0') && normalized.length === 10) {
     normalized = '994' + normalized.slice(1);
   } else if (normalized.length === 9) {
@@ -49,7 +83,7 @@ async function persistWaStatus(
   currentQrDataUrl = qr;
   currentPhone = phone;
 
-  await supabase
+  const { error } = await supabase
     .from('app_settings')
     .update({
       wa_status: status,
@@ -59,6 +93,10 @@ async function persistWaStatus(
       updated_at: new Date().toISOString(),
     })
     .eq('id', 1);
+
+  if (error) {
+    pushLog(`[whatsapp] app_settings update xətası: ${error.message}`, true);
+  }
 }
 
 export function getWaState() {
@@ -67,6 +105,9 @@ export function getWaState() {
     qr: currentQrDataUrl,
     phone: currentPhone,
     processingQueue: isProcessingQueue,
+    lastError,
+    lastRunAt,
+    recentLogs: recentLogs.slice(0, 25),
   };
 }
 
@@ -113,18 +154,32 @@ export async function startWhatsapp() {
 
     const { state, saveCreds, clearState } = await useSupabaseAuthState();
     const { version } = await fetchLatestBaileysVersion();
+    pushLog(`[whatsapp] Socket başladılır (WA v${version.join('.')})...`);
 
     const activeSock = makeWASocket({
       version,
       auth: state,
       logger,
       printQRInTerminal: false,
-      browser: ['Lazer Studio CRM', 'Safari', '17.0'],
+      browser: Browsers.macOS('Safari'),
       markOnlineOnConnect: false,
+      syncFullHistory: false,
+      shouldSyncHistoryMessage: () => false,
+      fireInitQueries: false,
+      connectTimeoutMs: 30000,
+      defaultQueryTimeoutMs: 25000,
+      keepAliveIntervalMs: 20000,
     });
     sock = activeSock;
 
-    activeSock.ev.on('creds.update', saveCreds);
+    activeSock.ev.on('creds.update', () => {
+      void saveCreds().catch((err) => {
+        pushLog(
+          `[whatsapp] saveCreds xətası: ${err instanceof Error ? err.message : String(err)}`,
+          true
+        );
+      });
+    });
 
     activeSock.ev.on('connection.update', async (update) => {
       if (isShuttingDown || sock !== activeSock) return;
@@ -133,27 +188,32 @@ export async function startWhatsapp() {
       if (qr) {
         const qrDataUrl = await QRCode.toDataURL(qr, { width: 320, margin: 2 });
         await persistWaStatus('qr_ready', qrDataUrl, null);
-        console.log('[whatsapp] Yeni QR kod yaradıldı — PWA Ayarlardan skan edin.');
+        pushLog('[whatsapp] Yeni QR kod yaradıldı — PWA Ayarlardan skan edin.');
       }
 
       if (connection === 'open') {
+        lastError = null;
         const rawId = activeSock.user?.id || '';
         const phone = rawId.split(':')[0] || rawId.split('@')[0] || null;
         await persistWaStatus('connected', null, phone);
-        console.log('[whatsapp] Bağlantı quruldu:', phone);
+        pushLog(`[whatsapp] Bağlantı quruldu: ${phone}`);
+        setTimeout(() => void processWhatsappQueue(), 2000);
       }
 
       if (connection === 'close') {
         const statusCode = (lastDisconnect?.error as { output?: { statusCode?: number } })?.output
           ?.statusCode;
+        const errMsg =
+          lastDisconnect?.error instanceof Error
+            ? lastDisconnect.error.message
+            : String(lastDisconnect?.error || '');
         const loggedOut = statusCode === DisconnectReason.loggedOut;
         const replaced = statusCode === DisconnectReason.connectionReplaced;
 
-        console.warn('[whatsapp] Bağlantı kəsildi. Kod:', statusCode);
+        pushLog(`[whatsapp] Bağlantı kəsildi. Kod: ${statusCode} (${errMsg})`, !replaced);
 
         if (replaced) {
-          // Yeni deploy/nüsxə qoşulanda köhnə instansiya statusu pozmamalı və geri döyüşməməlidir
-          console.log('[whatsapp] Başqa instansiya qoşulduğu üçün yenidən cəhd dayandırıldı.');
+          pushLog('[whatsapp] Başqa instansiya qoşulduğu üçün yenidən cəhd dayandırıldı.');
           return;
         }
 
@@ -167,6 +227,10 @@ export async function startWhatsapp() {
         }
       }
     });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    pushLog(`[whatsapp] startWhatsapp xətası: ${msg}`, true);
+    reconnectTimer = setTimeout(() => void startWhatsapp(), 5000);
   } finally {
     isStarting = false;
   }
@@ -190,22 +254,33 @@ export async function logoutWhatsapp() {
  * Növbədə gözləyən WhatsApp mesajlarını anti-ban gecikməsi ilə göndərir.
  */
 export async function processWhatsappQueue() {
-  if (isProcessingQueue || !sock || currentStatus !== 'connected') {
+  if (isProcessingQueue) {
+    pushLog('[queue] Öncəki göndəriş dövrü hələ davam edir, gözlənilir.');
+    return;
+  }
+  if (!sock || currentStatus !== 'connected') {
+    pushLog(
+      `[queue] Göndəriş başlamadı — WhatsApp statusu: ${currentStatus}, sock=${Boolean(sock)}`,
+      true
+    );
     return;
   }
 
   isProcessingQueue = true;
+  lastRunAt = new Date().toISOString();
+
   try {
-    const { data: settings } = await supabase
+    const { data: settings, error: settingsErr } = await supabase
       .from('app_settings')
       .select('auto_send_reminders')
       .eq('id', 1)
       .maybeSingle();
 
-    const nowIso = new Date().toISOString();
+    if (settingsErr) {
+      pushLog(`[queue] app_settings oxuma xətası: ${settingsErr.message}`, true);
+    }
 
-    // 1) İstifadəçi tərəfindən təsdiqlənmiş ('queued') işlər (toplu mesajlar və əl ilə göndərilənlər)
-    // 2) auto_send_reminders = true olduqda vaxtı çatmış ('pending') 10/13-cü gün xatırlatmaları
+    const nowIso = new Date().toISOString();
     const statuses = settings?.auto_send_reminders ? ['queued', 'pending'] : ['queued'];
 
     const { data: jobs, error } = await supabase
@@ -216,13 +291,24 @@ export async function processWhatsappQueue() {
       .order('created_at', { ascending: true })
       .limit(20);
 
-    if (error || !jobs || jobs.length === 0) return;
+    if (error) {
+      pushLog(`[queue] whatsapp_jobs sorğu xətası: ${error.message}`, true);
+      return;
+    }
+
+    if (!jobs || jobs.length === 0) {
+      return;
+    }
+
+    pushLog(`[queue] ${jobs.length} mesaj növbədən götürüldü, göndərilir...`);
 
     for (let i = 0; i < jobs.length; i++) {
-      if (!sock || currentStatus !== 'connected') break;
+      if (!sock || currentStatus !== 'connected' || isShuttingDown) {
+        pushLog(`[queue] Döngü dayandı: status=${currentStatus}`, true);
+        break;
+      }
       const job = jobs[i];
 
-      // Job-un ləğv olunub-olunmadığını son anda yenidən yoxla (Dayandır düyməsi üçün)
       const { data: freshJob } = await supabase
         .from('whatsapp_jobs')
         .select('status')
@@ -233,21 +319,34 @@ export async function processWhatsappQueue() {
         continue;
       }
 
+      const jid = normalizeWhatsappJid(job.phone);
+
       try {
-        const jid = normalizeWhatsappJid(job.phone);
-        const [exists] = (await sock.onWhatsApp(jid)) || [];
+        const waCheck = await withTimeout(
+          sock.onWhatsApp(jid),
+          25000,
+          `onWhatsApp(${jid})`
+        );
+        const exists = waCheck?.[0];
+
         if (!exists?.exists) {
+          const reason = `Nömrədə aktiv WhatsApp hesabı tapılmadı (${jid}).`;
+          pushLog(`[queue] Xəta: ${reason}`, true);
           await supabase
             .from('whatsapp_jobs')
             .update({
               status: 'failed',
-              error_message: 'Nömrədə aktiv WhatsApp hesabı tapılmadı.',
+              error_message: reason,
             })
             .eq('id', job.id);
           continue;
         }
 
-        await sock.sendMessage(exists.jid, { text: job.message_text });
+        await withTimeout(
+          sock.sendMessage(exists.jid, { text: job.message_text }),
+          25000,
+          `sendMessage(${exists.jid})`
+        );
 
         await supabase
           .from('whatsapp_jobs')
@@ -258,12 +357,24 @@ export async function processWhatsappQueue() {
           })
           .eq('id', job.id);
 
-        // Növbəti mesajdan əvvəl anti-ban fasiləsi
+        pushLog(`[queue] Göndərildi (${i + 1}/${jobs.length}) -> ${exists.jid}`);
+
         if (i < jobs.length - 1) {
           await sleep(randomDelayMs());
         }
       } catch (sendErr) {
-        const msg = sendErr instanceof Error ? sendErr.message : 'Göndərmə xətası';
+        const msg = sendErr instanceof Error ? sendErr.message : String(sendErr);
+        pushLog(`[queue] Göndərmə xətası (${jid}): ${msg}`, true);
+
+        const isSocketTimeoutOrClosed =
+          /Timed Out|Connection Closed|408|428|515|closed/i.test(msg);
+
+        if (isSocketTimeoutOrClosed) {
+          pushLog('[queue] Socket dondu/vaxt aşımı — WhatsApp yenidən qoşulur...', true);
+          setTimeout(() => void startWhatsapp(), 1500);
+          break;
+        }
+
         await supabase
           .from('whatsapp_jobs')
           .update({

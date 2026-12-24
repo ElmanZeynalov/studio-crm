@@ -37,12 +37,30 @@ export async function POST(req: NextRequest) {
       }))
     );
 
-    if (!markAsSent && isGatewayConfigured()) {
-      void callGateway('/jobs/process', { method: 'POST' });
+    let gatewayResult: { ok: boolean; data?: unknown; error?: string } | null = null;
+    if (!markAsSent) {
+      if (!isGatewayConfigured()) {
+        console.warn('[api/broadcast] GATEWAY_URL təyin edilməyib.');
+        gatewayResult = { ok: false, error: 'GATEWAY_URL təyin edilməyib' };
+      } else {
+        gatewayResult = await callGateway('/jobs/process', { method: 'POST' });
+        if (!gatewayResult.ok) {
+          console.error('[api/broadcast] Gateway /jobs/process xətası:', gatewayResult.error);
+        } else {
+          console.log('[api/broadcast] Gateway /jobs/process cavabı:', gatewayResult.data);
+        }
+      }
     }
 
-    return NextResponse.json({ ok: true, queuedCount: jobs.length, jobs });
+    return NextResponse.json({
+      ok: true,
+      queuedCount: jobs.length,
+      jobs,
+      gatewayConfigured: isGatewayConfigured(),
+      gatewayResult,
+    });
   } catch (err) {
+    console.error('[api/broadcast] POST xətası:', err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Toplu mesaj xətası' },
       { status: 400 }
