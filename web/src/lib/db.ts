@@ -1572,7 +1572,7 @@ export const db = {
       .from('whatsapp_jobs')
       .select('*')
       .order('created_at', { ascending: false })
-      .limit(1000);
+      .limit(1500);
     if (error) throw new Error(error.message);
     return data || [];
   },

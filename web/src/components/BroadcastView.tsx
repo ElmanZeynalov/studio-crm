@@ -77,6 +77,19 @@ export function BroadcastView({
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [gatewayDebug, setGatewayDebug] = useState<GatewayDiagnostics | null>(null);
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'sent' | 'failed' | 'queued'>('all');
+  const [historySearch, setHistorySearch] = useState('');
+  const [showAllHistory, setShowAllHistory] = useState(false);
+
+  const clientsById = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
+  const clientsByPhoneDigits = useMemo(() => {
+    const map = new Map<string, Client>();
+    for (const c of clients) {
+      const digits = c.phone.replace(/\D/g, '');
+      if (digits) map.set(digits, c);
+    }
+    return map;
+  }, [clients]);
 
   const dormantTwoMonthsClients = useMemo(
     () => computeSalonAnalytics(clients, sessions, 'all', 60).dormantClients,
@@ -114,20 +127,51 @@ export function BroadcastView({
   const failedCount = allBroadcastJobs.filter((j) => j.status === 'failed').length;
 
   // Əvvəlcə son tamamlananları (Göndərildi/Xəta), sonra növbədəkiləri göstər
-  const recentBroadcastJobs = useMemo(() => {
+  const sortedBroadcastJobs = useMemo(() => {
     const rank = (s: WhatsappJob['status']) =>
       s === 'sent' ? 0 : s === 'failed' ? 1 : s === 'queued' || s === 'pending' ? 2 : 3;
-    return [...allBroadcastJobs]
-      .sort((a, b) => {
-        const ra = rank(a.status);
-        const rb = rank(b.status);
-        if (ra !== rb) return ra - rb;
-        const ta = new Date(a.sent_at || a.created_at).getTime();
-        const tb = new Date(b.sent_at || b.created_at).getTime();
-        return tb - ta;
-      })
-      .slice(0, 30);
+    return [...allBroadcastJobs].sort((a, b) => {
+      const ra = rank(a.status);
+      const rb = rank(b.status);
+      if (ra !== rb) return ra - rb;
+      const ta = new Date(a.sent_at || a.created_at).getTime();
+      const tb = new Date(b.sent_at || b.created_at).getTime();
+      return tb - ta;
+    });
   }, [allBroadcastJobs]);
+
+  const filteredHistoryJobs = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
+    return sortedBroadcastJobs.filter((job) => {
+      if (historyFilter === 'sent' && job.status !== 'sent') return false;
+      if (historyFilter === 'failed' && job.status !== 'failed') return false;
+      if (
+        historyFilter === 'queued' &&
+        job.status !== 'queued' &&
+        job.status !== 'pending'
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      const client =
+        (job.client_id ? clientsById.get(job.client_id) : undefined) ||
+        clientsByPhoneDigits.get(job.phone.replace(/\D/g, ''));
+      return (
+        job.phone.toLowerCase().includes(q) ||
+        formatPhoneAz(job.phone).toLowerCase().includes(q) ||
+        (qDigits.length >= 3 && job.phone.replace(/\D/g, '').includes(qDigits)) ||
+        (client?.code || '').toLowerCase().includes(q) ||
+        (client?.full_name || '').toLowerCase().includes(q) ||
+        (client?.organization || '').toLowerCase().includes(q)
+      );
+    });
+  }, [sortedBroadcastJobs, historyFilter, historySearch, clientsById, clientsByPhoneDigits]);
+
+  const visibleHistoryJobs = useMemo(
+    () => (showAllHistory ? filteredHistoryJobs : filteredHistoryJobs.slice(0, 30)),
+    [filteredHistoryJobs, showAllHistory]
+  );
 
   const fetchGatewayDiagnostics = useCallback(async () => {
     try {
@@ -542,80 +586,151 @@ export function BroadcastView({
       )}
 
       {/* Son Göndəriş Tarixçəsi */}
-      {recentBroadcastJobs.length > 0 && (
+      {allBroadcastJobs.length > 0 && (
         <div className="space-y-2.5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="text-xs font-bold uppercase tracking-wider text-[#646E68]">
               Son Toplu Mesaj Tarixçəsi
             </h2>
-            <div className="flex items-center gap-2">
-              {queuedCount > 0 && (
-                <button
-                  type="button"
-                  disabled={probing}
-                  onClick={handleProcessNow}
-                  className="px-2.5 py-1 rounded-lg bg-[#F3EFE9] text-[#17201C] text-[11px] font-semibold flex items-center gap-1 min-block-size-0"
-                >
-                  <RefreshCw className={`w-3 h-3 ${probing ? 'animate-spin' : ''}`} />
-                  İndi Yoxla
-                </button>
-              )}
-              <span className="text-xs text-[#646E68]">
-                Göndərildi: <strong>{sentCount}</strong>
-                {failedCount > 0 ? (
-                  <>
-                    {' '}
-                    • Xəta: <strong className="text-rose-600">{failedCount}</strong>
-                  </>
-                ) : null}{' '}
-                • Gözləyir: <strong>{queuedCount}</strong>
-              </span>
-            </div>
+            {queuedCount > 0 && (
+              <button
+                type="button"
+                disabled={probing}
+                onClick={handleProcessNow}
+                className="px-2.5 py-1 rounded-lg bg-[#F3EFE9] text-[#17201C] text-[11px] font-semibold flex items-center gap-1 min-block-size-0"
+              >
+                <RefreshCw className={`w-3 h-3 ${probing ? 'animate-spin' : ''}`} />
+                İndi Yoxla
+              </button>
+            )}
           </div>
+
+          {/* Kliklənə bilən Status Filtrləri */}
+          <div className="grid grid-cols-4 gap-1.5">
+            {(
+              [
+                ['all', `Hamısı`, allBroadcastJobs.length, 'bg-[#1E2925] text-white'],
+                ['sent', `Göndərildi`, sentCount, 'bg-emerald-700 text-white'],
+                ['failed', `Xəta`, failedCount, 'bg-rose-600 text-white'],
+                ['queued', `Gözləyir`, queuedCount, 'bg-amber-600 text-white'],
+              ] as const
+            ).map(([key, label, count, activeCls]) => {
+              const active = historyFilter === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setHistoryFilter(key);
+                    setShowAllHistory(false);
+                  }}
+                  className={`py-2 px-1.5 rounded-xl text-[11px] font-semibold border transition flex flex-col items-center justify-center leading-tight min-block-size-0 ${
+                    active
+                      ? `${activeCls} border-transparent shadow-sm`
+                      : 'bg-white text-[#646E68] border-[#E8E2D9]'
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span className="font-mono text-xs font-bold mt-0.5">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+
           {gatewayDebug?.gatewayLive?.recentLogs &&
             gatewayDebug.gatewayLive.recentLogs.length > 0 && (
               <div className="px-3 py-2 rounded-xl bg-[#F3EFE9]/70 font-mono text-[10px] text-[#646E68] truncate">
                 {gatewayDebug.gatewayLive.recentLogs[0]}
               </div>
             )}
-          <div className="space-y-1.5">
-            {recentBroadcastJobs.slice(0, 10).map((job) => (
-              <div
-                key={job.id}
-                className="px-3.5 py-2.5 rounded-xl bg-white border border-[#E8E2D9] flex items-center justify-between gap-2 text-xs"
-              >
-                <div className="min-w-0">
-                  <span className="font-mono text-[#17201C] block">
-                    {formatPhoneAz(job.phone)}
-                  </span>
-                  {job.status === 'failed' && job.error_message && (
-                    <span className="text-[11px] text-rose-600 block truncate">
-                      {job.error_message}
+
+          {filteredHistoryJobs.length > 6 && (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[#646E68] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="Tarixçədə M-kod, ad və ya nömrə axtar..."
+                className="w-full pl-8 pr-3 py-2 rounded-xl bg-white border border-[#E8E2D9] text-xs focus:outline-none focus:border-[#1E2925]"
+              />
+            </div>
+          )}
+
+          {visibleHistoryJobs.length === 0 ? (
+            <p className="p-4 rounded-xl bg-white border border-[#E8E2D9] text-center text-xs text-[#646E68]">
+              Bu kateqoriyada mesaj yoxdur.
+            </p>
+          ) : (
+            <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-0.5">
+              {visibleHistoryJobs.map((job) => {
+                const client =
+                  (job.client_id ? clientsById.get(job.client_id) : undefined) ||
+                  clientsByPhoneDigits.get(job.phone.replace(/\D/g, ''));
+                const displayName =
+                  client?.full_name?.trim() || client?.organization?.trim() || 'Adsız müştəri';
+                return (
+                  <button
+                    key={job.id}
+                    type="button"
+                    disabled={!client}
+                    onClick={() => client && onSelectClient(client)}
+                    className="w-full text-left px-3.5 py-2.5 rounded-xl bg-white border border-[#E8E2D9] flex items-center justify-between gap-2 text-xs active:scale-[0.99] transition"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {client?.code && (
+                          <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#E9EFEA] text-[#1E2925]">
+                            {client.code}
+                          </span>
+                        )}
+                        <span className="font-semibold text-[#17201C] truncate">
+                          {displayName}
+                        </span>
+                      </div>
+                      <span className="font-mono text-[11px] text-[#646E68] block mt-0.5">
+                        {formatPhoneAz(job.phone)}
+                      </span>
+                      {job.status === 'failed' && job.error_message && (
+                        <span className="text-[11px] text-rose-600 block mt-0.5 break-words">
+                          {job.error_message}
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className={`shrink-0 font-semibold px-2 py-0.5 rounded-md ${
+                        job.status === 'sent'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : job.status === 'failed'
+                          ? 'bg-rose-50 text-rose-700'
+                          : job.status === 'cancelled'
+                          ? 'bg-gray-100 text-gray-500'
+                          : 'bg-amber-50 text-amber-700'
+                      }`}
+                    >
+                      {job.status === 'sent'
+                        ? 'Göndərildi'
+                        : job.status === 'failed'
+                        ? 'Xəta'
+                        : job.status === 'cancelled'
+                        ? 'Ləğv'
+                        : 'Növbədə'}
                     </span>
-                  )}
-                </div>
-                <span
-                  className={`shrink-0 font-semibold px-2 py-0.5 rounded-md ${
-                    job.status === 'sent'
-                      ? 'bg-emerald-50 text-emerald-700'
-                      : job.status === 'failed'
-                      ? 'bg-rose-50 text-rose-700'
-                      : job.status === 'cancelled'
-                      ? 'bg-gray-100 text-gray-500'
-                      : 'bg-amber-50 text-amber-700'
-                  }`}
-                >
-                  {job.status === 'sent'
-                    ? 'Göndərildi'
-                    : job.status === 'failed'
-                    ? 'Xəta'
-                    : job.status === 'cancelled'
-                    ? 'Ləğv'
-                    : 'Növbədə'}
-                </span>
-              </div>
-            ))}
-          </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {!showAllHistory && filteredHistoryJobs.length > 30 && (
+            <button
+              type="button"
+              onClick={() => setShowAllHistory(true)}
+              className="w-full py-2.5 rounded-xl bg-[#F3EFE9] text-[#17201C] text-xs font-semibold"
+            >
+              Hamısını göstər ({filteredHistoryJobs.length})
+            </button>
+          )}
         </div>
       )}
     </div>
