@@ -12,6 +12,7 @@ import {
   Sparkles,
   StopCircle,
 } from 'lucide-react';
+import { computeSalonAnalytics } from '@/lib/analytics';
 import { computeCorrectionStatus } from '@/lib/correction';
 import { formatWhatsappUrl } from '@/lib/contactParser';
 import { AppSettings, Client, Session, WhatsappJob } from '@/lib/types';
@@ -27,7 +28,7 @@ interface BroadcastViewProps {
   onRefreshAll: () => Promise<void>;
 }
 
-type AudienceMode = 'all' | 'non_active_correction' | 'custom';
+type AudienceMode = 'all' | 'dormant_60' | 'non_active_correction' | 'custom';
 type SendMode = 'sequential' | 'gateway';
 
 function formatPersonalizedMessage(template: string, client: Client): string {
@@ -71,6 +72,11 @@ export function BroadcastView({
   const [runnerSkippedCount, setRunnerSkippedCount] = useState(0);
   const [savingHistory, setSavingHistory] = useState(false);
 
+  const dormantTwoMonthsClients = useMemo(
+    () => computeSalonAnalytics(clients, sessions, 'all', 60).dormantClients,
+    [clients, sessions]
+  );
+
   const nonActiveCorrectionClients = useMemo(() => {
     const now = new Date();
     return clients.filter((c) => {
@@ -86,10 +92,11 @@ export function BroadcastView({
 
   const targetClients = useMemo(() => {
     if (audience === 'all') return clients;
+    if (audience === 'dormant_60') return dormantTwoMonthsClients.map((d) => d.client);
     if (audience === 'non_active_correction') return nonActiveCorrectionClients;
     const set = new Set(customIds);
     return clients.filter((c) => set.has(c.id));
-  }, [audience, clients, nonActiveCorrectionClients, customIds]);
+  }, [audience, clients, dormantTwoMonthsClients, nonActiveCorrectionClients, customIds]);
 
   const recentBroadcastJobs = useMemo(
     () => jobs.filter((j) => j.kind === 'broadcast' || j.kind === 'manual').slice(0, 30),
@@ -370,10 +377,11 @@ export function BroadcastView({
           <label className="block text-[13px] font-semibold text-[#17201C]">
             Kimlərə göndərilsin?
           </label>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             {(
               [
                 ['all', `Hamısı (${clients.length})`],
+                ['dormant_60', `2+ ay gəlməyən (${dormantTwoMonthsClients.length})`],
                 ['non_active_correction', `Korreksiyasız (${nonActiveCorrectionClients.length})`],
                 ['custom', `Özüm seç (${customIds.length})`],
               ] as const
@@ -393,6 +401,38 @@ export function BroadcastView({
             ))}
           </div>
         </div>
+
+        {audience === 'dormant_60' && (
+          <div className="p-3 rounded-2xl bg-white border border-[#EED9BF] space-y-1.5">
+            {dormantTwoMonthsClients.length === 0 ? (
+              <p className="text-xs text-[#646E68]">
+                Son seansından 60+ gün keçən və gələcək seansı olmayan müştəri hələ yoxdur.
+              </p>
+            ) : (
+              <>
+                <p className="text-[11px] font-semibold text-[#8E6234]">
+                  Avtomatik seçilən {dormantTwoMonthsClients.length} müştəri (60+ gün):
+                </p>
+                <div className="max-h-36 overflow-y-auto divide-y divide-[#F3EFE9]">
+                  {dormantTwoMonthsClients.map((item) => (
+                    <div
+                      key={item.client.id}
+                      className="py-1.5 flex items-center justify-between text-xs"
+                    >
+                      <span className="truncate pr-2 text-[#17201C]">
+                        <span className="font-mono font-bold mr-1.5">{item.client.code}</span>
+                        {item.client.full_name || 'Adsız'}
+                      </span>
+                      <span className="font-mono text-[11px] font-semibold text-[#8E6234] shrink-0">
+                        {item.daysSinceLastVisit} gün
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
 
         {audience === 'custom' && (
           <div className="space-y-2 p-3 rounded-2xl bg-white border border-[#E8E2D9]">
