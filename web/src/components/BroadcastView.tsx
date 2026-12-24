@@ -297,7 +297,7 @@ export function BroadcastView({
         );
       } else {
         setNotice(
-          `${data.queuedCount} müştəriyə mesaj növbəyə alındı. Gateway onları 20–45 san fasilə ilə göndərəcək.`
+          `${data.queuedCount} müştəriyə mesaj növbəyə alındı. Gateway onları 5–12 san fasilə ilə göndərəcək.`
         );
       }
       await Promise.all([onRefreshAll(), fetchGatewayDiagnostics()]);
@@ -539,7 +539,7 @@ export function BroadcastView({
 
         <div className="flex items-center gap-2 text-xs text-[#646E68] bg-white px-3.5 py-2.5 rounded-2xl border border-[#E8E2D9]">
           <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-          <span>Ban qorunması: mesajlar təsadüfi 20–45 saniyə fasilə ilə göndərilir.</span>
+          <span>Ban qorunması: mesajlar təsadüfi 5–12 saniyə fasilə ilə göndərilir.</span>
         </div>
 
         {error && <p className="text-sm text-rose-600 font-medium">{error}</p>}

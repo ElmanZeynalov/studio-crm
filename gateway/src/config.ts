@@ -7,8 +7,8 @@ export const config = {
   supabaseKey: process.env.SUPABASE_SERVICE_ROLE_KEY || '',
   gatewaySecret: process.env.GATEWAY_SECRET || '',
   timezone: process.env.TIMEZONE || 'Asia/Baku',
-  minDelayMs: Number(process.env.BROADCAST_MIN_DELAY_MS || 20000),
-  maxDelayMs: Number(process.env.BROADCAST_MAX_DELAY_MS || 45000),
+  minDelayMs: Number(process.env.BROADCAST_MIN_DELAY_MS || 5000),
+  maxDelayMs: Number(process.env.BROADCAST_MAX_DELAY_MS || 12000),
   icloudIntervalMinutes: Number(process.env.ICLOUD_SYNC_INTERVAL_MINUTES || 3),
 };
 

@@ -57,7 +57,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 }
 
 function randomDelayMs(): number {
-  const min = Math.max(5000, config.minDelayMs);
+  const min = Math.max(3000, config.minDelayMs);
   const max = Math.max(min, config.maxDelayMs);
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
@@ -296,7 +296,7 @@ export async function processWhatsappQueue() {
       .in('status', statuses)
       .lte('scheduled_for', nowIso)
       .order('created_at', { ascending: true })
-      .limit(20);
+      .limit(50);
 
     if (error) {
       pushLog(`[queue] whatsapp_jobs sorğu xətası: ${error.message}`, true);
