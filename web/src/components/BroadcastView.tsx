@@ -429,11 +429,11 @@ export function BroadcastView({
                       <div className="min-w-0 flex-1">
                         <span className="text-xs font-medium text-[#17201C] block truncate">
                           <span className="font-mono font-bold mr-1.5">{c.code}</span>
-                          {c.full_name || 'Adsız'}
+                          {c.full_name || c.organization || 'Adsız'}
                         </span>
                         <span className="font-mono text-[11px] text-[#646E68]">
                           {formatPhoneAz(c.phone)}
-                          {c.organization ? ` • ${c.organization}` : ''}
+                          {c.organization && c.full_name ? ` • ${c.organization}` : ''}
                         </span>
                       </div>
                       <button

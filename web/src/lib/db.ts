@@ -680,6 +680,7 @@ export const db = {
 
     const byHref = new Map<string, (typeof existingList)[number]>();
     const byCode = new Map<string, (typeof existingList)[number]>();
+    const touchedIds = new Set<string>();
     for (const row of existingList) {
       if (row.icloud_href) byHref.set(row.icloud_href, row);
       if (row.code) byCode.set(String(row.code).toUpperCase(), row);
@@ -692,7 +693,12 @@ export const db = {
     for (const input of contacts) {
       const existing = byHref.get(input.href) || byCode.get(input.code.toUpperCase());
       if (existing) {
-        if (existing.pending_contact_push) {
+        touchedIds.add(existing.id);
+        const hasCorruptedLegacyData =
+          String(existing.full_name || '').includes('&#') ||
+          /^\+0\d{9}13$/.test(String(existing.phone || ''));
+
+        if (existing.pending_contact_push && !hasCorruptedLegacyData) {
           if (!existing.icloud_href) {
             ops.push(async () => {
               await sb
@@ -706,6 +712,7 @@ export const db = {
 
         const existingOrg = String(existing.organization || '');
         const changed =
+          hasCorruptedLegacyData ||
           existing.icloud_etag !== input.etag ||
           existing.code !== input.code ||
           existing.full_name !== input.fullName ||
@@ -723,6 +730,9 @@ export const db = {
               icloud_etag: input.etag,
               updated_at: now,
             };
+            if (hasCorruptedLegacyData && existing.pending_contact_push) {
+              payload.pending_contact_push = false;
+            }
             if (hasOrgCol) payload.organization = input.organization;
             const { error } = await sb.from('clients').update(payload).eq('id', existing.id);
             if (error && hasOrgCol && error.message.includes('organization')) {
@@ -743,6 +753,29 @@ export const db = {
         };
         if (hasOrgCol) row.organization = input.organization;
         toInsert.push(row);
+      }
+    }
+
+    // iCloud cavabında gəlməyən, amma köhnə &#13; / +0...13 qalmış sətirləri də təmizlə
+    for (const row of existingList) {
+      if (touchedIds.has(row.id)) continue;
+      const rawName = String(row.full_name || '');
+      const rawPhone = String(row.phone || '');
+      const cleanedName = rawName.replace(/&#(?:13|10);/gi, '').trim();
+      const azCorruptedMatch = rawPhone.match(/^\+0((?:10|12|50|51|55|60|70|77|99)\d{7})13$/);
+      const cleanedPhone = azCorruptedMatch ? `+994${azCorruptedMatch[1]}` : rawPhone;
+      if (cleanedName !== rawName || cleanedPhone !== rawPhone) {
+        pulled++;
+        ops.push(async () => {
+          await sb
+            .from('clients')
+            .update({
+              full_name: cleanedName,
+              phone: cleanedPhone,
+              updated_at: now,
+            })
+            .eq('id', row.id);
+        });
       }
     }
 
