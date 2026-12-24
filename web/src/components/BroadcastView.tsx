@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Search,
@@ -84,13 +84,38 @@ export function BroadcastView({
     return clients.filter((c) => set.has(c.id));
   }, [audience, clients, dormantTwoMonthsClients, nonActiveCorrectionClients, customIds]);
 
-  const recentBroadcastJobs = useMemo(
-    () => jobs.filter((j) => j.kind === 'broadcast' || j.kind === 'manual').slice(0, 30),
+  const allBroadcastJobs = useMemo(
+    () => jobs.filter((j) => j.kind === 'broadcast' || j.kind === 'manual'),
     [jobs]
   );
 
-  const queuedCount = recentBroadcastJobs.filter((j) => j.status === 'queued').length;
-  const sentCount = recentBroadcastJobs.filter((j) => j.status === 'sent').length;
+  const queuedCount = allBroadcastJobs.filter((j) => j.status === 'queued').length;
+  const sentCount = allBroadcastJobs.filter((j) => j.status === 'sent').length;
+  const failedCount = allBroadcastJobs.filter((j) => j.status === 'failed').length;
+
+  // Əvvəlcə son tamamlananları (Göndərildi/Xəta), sonra növbədəkiləri göstər
+  const recentBroadcastJobs = useMemo(() => {
+    const rank = (s: WhatsappJob['status']) =>
+      s === 'sent' ? 0 : s === 'failed' ? 1 : s === 'queued' || s === 'pending' ? 2 : 3;
+    return [...allBroadcastJobs]
+      .sort((a, b) => {
+        const ra = rank(a.status);
+        const rb = rank(b.status);
+        if (ra !== rb) return ra - rb;
+        const ta = new Date(a.sent_at || a.created_at).getTime();
+        const tb = new Date(b.sent_at || b.created_at).getTime();
+        return tb - ta;
+      })
+      .slice(0, 30);
+  }, [allBroadcastJobs]);
+
+  useEffect(() => {
+    if (queuedCount === 0) return;
+    const timer = setInterval(() => {
+      void onRefreshAll();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [queuedCount, onRefreshAll]);
 
   const previewSample = useMemo(() => {
     const sample = targetClients[0] || clients[0];
@@ -386,7 +411,14 @@ export function BroadcastView({
               Son Toplu Mesaj Tarixçəsi
             </h2>
             <span className="text-xs text-[#646E68]">
-              Göndərildi: <strong>{sentCount}</strong> • Gözləyir: <strong>{queuedCount}</strong>
+              Göndərildi: <strong>{sentCount}</strong>
+              {failedCount > 0 ? (
+                <>
+                  {' '}
+                  • Xəta: <strong className="text-rose-600">{failedCount}</strong>
+                </>
+              ) : null}{' '}
+              • Gözləyir: <strong>{queuedCount}</strong>
             </span>
           </div>
           <div className="space-y-1.5">
