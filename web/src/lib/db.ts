@@ -594,7 +594,12 @@ export const db = {
           }
           return 'skipped';
         }
-        if (existing.icloud_etag !== input.etag) {
+        const changed =
+          existing.icloud_etag !== input.etag ||
+          existing.code !== input.code ||
+          existing.full_name !== input.fullName ||
+          existing.phone !== input.phone;
+        if (changed) {
           data.clients[idx] = {
             ...existing,
             code: input.code,
@@ -628,7 +633,7 @@ export const db = {
     const sb = getSupabase();
     const { data: existing } = await sb
       .from('clients')
-      .select('id, pending_contact_push, icloud_etag, icloud_href')
+      .select('id, pending_contact_push, icloud_etag, icloud_href, code, full_name, phone')
       .or(`code.ilike."${input.code}",icloud_href.eq."${input.href}"`)
       .maybeSingle();
 
@@ -644,7 +649,12 @@ export const db = {
     }
 
     if (existing) {
-      if (existing.icloud_etag !== input.etag) {
+      const changed =
+        existing.icloud_etag !== input.etag ||
+        existing.code !== input.code ||
+        existing.full_name !== input.fullName ||
+        existing.phone !== input.phone;
+      if (changed) {
         await sb
           .from('clients')
           .update({

@@ -8,8 +8,19 @@ const parser = new XMLParser({
   removeNSPrefix: true,
 });
 
-function unfoldVcard(raw: string): string {
+function decodeXmlEntities(raw: string): string {
   return raw
+    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&amp;/g, '&');
+}
+
+function unfoldVcard(raw: string): string {
+  return decodeXmlEntities(raw)
     .replace(/=\r\n/g, '')
     .replace(/=\n/g, '')
     .replace(/\r\n[ \t]/g, '')

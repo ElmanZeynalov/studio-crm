@@ -393,11 +393,18 @@ export function BroadcastView({
             {recentBroadcastJobs.slice(0, 10).map((job) => (
               <div
                 key={job.id}
-                className="px-3.5 py-2.5 rounded-xl bg-white border border-[#E8E2D9] flex items-center justify-between text-xs"
+                className="px-3.5 py-2.5 rounded-xl bg-white border border-[#E8E2D9] flex items-center justify-between gap-2 text-xs"
               >
-                <span className="font-mono text-[#17201C]">{job.phone}</span>
+                <div className="min-w-0">
+                  <span className="font-mono text-[#17201C] block">{job.phone}</span>
+                  {job.status === 'failed' && job.error_message && (
+                    <span className="text-[11px] text-rose-600 block truncate">
+                      {job.error_message}
+                    </span>
+                  )}
+                </div>
                 <span
-                  className={`font-semibold px-2 py-0.5 rounded-md ${
+                  className={`shrink-0 font-semibold px-2 py-0.5 rounded-md ${
                     job.status === 'sent'
                       ? 'bg-emerald-50 text-emerald-700'
                       : job.status === 'failed'

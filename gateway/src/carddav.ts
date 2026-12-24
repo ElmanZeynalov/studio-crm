@@ -35,8 +35,19 @@ export function splitCodeAndName(rawName: string): { code: string; fullName: str
   return { code, fullName };
 }
 
-function unfoldVcard(raw: string): string {
+function decodeXmlEntities(raw: string): string {
   return raw
+    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&amp;/g, '&');
+}
+
+function unfoldVcard(raw: string): string {
+  return decodeXmlEntities(raw)
     .replace(/=\r\n/g, '')
     .replace(/=\n/g, '')
     .replace(/\r\n[ \t]/g, '')
@@ -322,7 +333,7 @@ export async function syncIcloudContacts(): Promise<{
 
     const { data: existing } = await supabase
       .from('clients')
-      .select('id, pending_contact_push, icloud_etag, icloud_href')
+      .select('id, pending_contact_push, icloud_etag, icloud_href, code, full_name, phone')
       .or(`code.ilike."${contact.code}",icloud_href.eq."${href}"`)
       .maybeSingle();
 
@@ -338,7 +349,12 @@ export async function syncIcloudContacts(): Promise<{
     }
 
     if (existing) {
-      if (existing.icloud_etag !== etag) {
+      const changed =
+        existing.icloud_etag !== etag ||
+        existing.code !== contact.code ||
+        existing.full_name !== contact.fullName ||
+        existing.phone !== contact.phone;
+      if (changed) {
         await supabase
           .from('clients')
           .update({
