@@ -1571,8 +1571,9 @@ export const db = {
     const { data, error } = await getSupabase()
       .from('whatsapp_jobs')
       .select('*')
+      .or('kind.neq.broadcast,status.neq.cancelled')
       .order('created_at', { ascending: false })
-      .limit(1500);
+      .limit(1000);
     if (error) throw new Error(error.message);
     return data || [];
   },

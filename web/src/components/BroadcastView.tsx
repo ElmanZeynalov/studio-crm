@@ -62,7 +62,6 @@ export function BroadcastView({
   onSelectClient,
   onRefreshAll,
 }: BroadcastViewProps) {
-  const gatewayConnected = gatewayConfigured && settings.wa_status === 'connected';
   const [audience, setAudience] = useState<AudienceMode>(
     initialAudienceIds && initialAudienceIds.length > 0 ? 'custom' : 'all'
   );
@@ -77,6 +76,8 @@ export function BroadcastView({
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [gatewayDebug, setGatewayDebug] = useState<GatewayDiagnostics | null>(null);
+  const liveWaStatus = gatewayDebug?.gatewayLive?.status || settings.wa_status;
+  const gatewayConnected = gatewayConfigured && liveWaStatus === 'connected';
   const [historyFilter, setHistoryFilter] = useState<'all' | 'sent' | 'failed' | 'queued'>('all');
   const [historySearch, setHistorySearch] = useState('');
   const [showAllHistory, setShowAllHistory] = useState(false);
@@ -118,13 +119,19 @@ export function BroadcastView({
   }, [audience, clients, dormantTwoMonthsClients, nonActiveCorrectionClients, customIds]);
 
   const allBroadcastJobs = useMemo(
-    () => jobs.filter((j) => j.kind === 'broadcast' || j.kind === 'manual'),
+    () =>
+      jobs.filter(
+        (j) => (j.kind === 'broadcast' || j.kind === 'manual') && j.status !== 'cancelled'
+      ),
     [jobs]
   );
 
-  const queuedCount = allBroadcastJobs.filter((j) => j.status === 'queued').length;
+  const queuedCount = allBroadcastJobs.filter(
+    (j) => j.status === 'queued' || j.status === 'pending'
+  ).length;
   const sentCount = allBroadcastJobs.filter((j) => j.status === 'sent').length;
   const failedCount = allBroadcastJobs.filter((j) => j.status === 'failed').length;
+  const totalCount = sentCount + failedCount + queuedCount;
 
   // Əvvəlcə son tamamlananları (Göndərildi/Xəta), sonra növbədəkiləri göstər
   const sortedBroadcastJobs = useMemo(() => {
@@ -357,14 +364,29 @@ export function BroadcastView({
               : 'bg-amber-50 text-amber-800'
           }`}
         >
-          {gatewayConnected ? '7/24 Aktiv' : 'Qoşulmayıb'}
+          {gatewayConnected
+            ? '7/24 Aktiv'
+            : liveWaStatus === 'qr_ready'
+            ? 'QR Skan Gözləyir'
+            : liveWaStatus === 'connecting'
+            ? 'Qoşulur...'
+            : 'Qoşulmayıb'}
         </span>
       </div>
 
       {!gatewayConnected && (
         <div className="p-3.5 rounded-2xl bg-[#FBF4EB] border border-[#EED9BF] text-xs text-[#8E6234]">
-          <strong>WhatsApp Gateway qoşulu deyil.</strong> Ayarlar (⚙️) bölməsindən QR kodu skan
-          edib 7/24 göndərişi aktivləşdirin.
+          {liveWaStatus === 'qr_ready' ? (
+            <>
+              <strong>WhatsApp yeni QR skan istəyir.</strong> Sağ yuxarıdan{' '}
+              <strong>Ayarlar (⚙️)</strong> bölməsinə keçib QR kodu skan edin.
+            </>
+          ) : (
+            <>
+              <strong>WhatsApp Gateway qoşulu deyil.</strong> Ayarlar (⚙️) bölməsindən QR kodu skan
+              edib 7/24 göndərişi aktivləşdirin.
+            </>
+          )}
         </div>
       )}
 
@@ -609,7 +631,7 @@ export function BroadcastView({
           <div className="grid grid-cols-4 gap-1.5">
             {(
               [
-                ['all', `Hamısı`, allBroadcastJobs.length, 'bg-[#1E2925] text-white'],
+                ['all', `Hamısı`, totalCount, 'bg-[#1E2925] text-white'],
                 ['sent', `Göndərildi`, sentCount, 'bg-emerald-700 text-white'],
                 ['failed', `Xəta`, failedCount, 'bg-rose-600 text-white'],
                 ['queued', `Gözləyir`, queuedCount, 'bg-amber-600 text-white'],
