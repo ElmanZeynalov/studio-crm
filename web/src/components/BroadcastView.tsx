@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   MessageCircle,
+  Search,
   Send,
   ShieldCheck,
   SkipForward,
@@ -54,6 +55,7 @@ export function BroadcastView({
     initialAudienceIds && initialAudienceIds.length > 0 ? 'custom' : 'all'
   );
   const [customIds, setCustomIds] = useState<string[]>(initialAudienceIds || []);
+  const [customSearch, setCustomSearch] = useState('');
   const [message, setMessage] = useState(
     initialMessage ||
       'Salam, {{ad}}! Bayram kampaniyamız başladı — bütün nahiyələrdə xüsusi endirimlərdən yararlanmaq üçün yazın.'
@@ -102,6 +104,17 @@ export function BroadcastView({
     if (!sample) return message;
     return formatPersonalizedMessage(message, sample);
   }, [message, targetClients, clients]);
+
+  const filteredCustomClients = useMemo(() => {
+    const q = customSearch.trim().toLowerCase();
+    if (!q) return clients;
+    return clients.filter(
+      (c) =>
+        c.code.toLowerCase().includes(q) ||
+        c.full_name.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q)
+    );
+  }, [clients, customSearch]);
 
   const toggleCustomClient = (id: string) => {
     setCustomIds((prev) =>
@@ -361,8 +374,8 @@ export function BroadcastView({
             {(
               [
                 ['all', `Hamısı (${clients.length})`],
-                ['non_active_correction', `Digər (${nonActiveCorrectionClients.length})`],
-                ['custom', `Seç (${customIds.length})`],
+                ['non_active_correction', `Korreksiyasız (${nonActiveCorrectionClients.length})`],
+                ['custom', `Özüm seç (${customIds.length})`],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -382,27 +395,60 @@ export function BroadcastView({
         </div>
 
         {audience === 'custom' && (
-          <div className="max-h-44 overflow-y-auto rounded-2xl bg-white border border-[#E8E2D9] divide-y divide-[#F3EFE9]">
-            {clients.map((c) => {
-              const checked = customIds.includes(c.id);
-              return (
-                <label
-                  key={c.id}
-                  className="px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer"
-                >
-                  <span className="text-xs font-medium text-[#17201C]">
-                    <span className="font-mono font-bold mr-1.5">{c.code}</span>
-                    {c.full_name || 'Adsız'}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleCustomClient(c.id)}
-                    className="w-4 h-4 accent-[#1E2925]"
-                  />
-                </label>
-              );
-            })}
+          <div className="space-y-2 p-3 rounded-2xl bg-white border border-[#E8E2D9]">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-[#646E68] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={customSearch}
+                  onChange={(e) => setCustomSearch(e.target.value)}
+                  placeholder="M-kod, ad və ya nömrə axtar..."
+                  className="w-full pl-8 pr-3 py-2 rounded-xl bg-[#FAF8F5] border border-[#E8E2D9] text-xs focus:outline-none focus:border-[#1E2925]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setCustomIds(
+                    customIds.length === clients.length ? [] : clients.map((c) => c.id)
+                  )
+                }
+                className="px-2.5 py-2 rounded-xl bg-[#F3EFE9] text-[11px] font-semibold text-[#17201C] shrink-0 min-block-size-0"
+              >
+                {customIds.length === clients.length ? 'Təmizlə' : 'Hamısı'}
+              </button>
+            </div>
+
+            <div className="max-h-52 overflow-y-auto divide-y divide-[#F3EFE9]">
+              {filteredCustomClients.length === 0 ? (
+                <p className="py-3 text-center text-xs text-[#646E68]">Müştəri tapılmadı</p>
+              ) : (
+                filteredCustomClients.map((c) => {
+                  const checked = customIds.includes(c.id);
+                  return (
+                    <label
+                      key={c.id}
+                      className="px-1 py-2.5 flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <span className="text-xs font-medium text-[#17201C] block truncate">
+                          <span className="font-mono font-bold mr-1.5">{c.code}</span>
+                          {c.full_name || 'Adsız'}
+                        </span>
+                        <span className="font-mono text-[11px] text-[#646E68]">{c.phone}</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleCustomClient(c.id)}
+                        className="w-5 h-5 accent-[#1E2925] shrink-0"
+                      />
+                    </label>
+                  );
+                })
+              )}
+            </div>
           </div>
         )}
 

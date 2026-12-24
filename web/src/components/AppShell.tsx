@@ -6,7 +6,7 @@ import {
   BarChart3,
   Calendar,
   Home,
-  MessageSquare,
+  MessageCircle,
   RefreshCw,
   Settings,
   Users,
@@ -398,7 +398,7 @@ export function AppShell({ initialAuthenticated }: { initialAuthenticated: boole
               { key: 'clients', label: 'Müştərilər', icon: Users, badge: 0 },
               { key: 'calendar', label: 'Təqvim', icon: Calendar, badge: 0 },
               { key: 'stats', label: 'Statistika', icon: BarChart3, badge: 0 },
-              { key: 'broadcast', label: 'Toplu', icon: MessageSquare, badge: 0 },
+              { key: 'broadcast', label: 'WhatsApp', icon: MessageCircle, badge: 0 },
             ] as const
           ).map(({ key, label, icon: Icon, badge }) => {
             const active = activeTab === key;
