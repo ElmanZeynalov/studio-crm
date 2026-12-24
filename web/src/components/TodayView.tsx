@@ -273,7 +273,7 @@ export function TodayView({
                   </span>
                 </div>
 
-                <p className="text-xs text-[#646E68] bg-[#FAF8F5] p-2.5 rounded-xl border border-[#F3EFE9] leading-relaxed">
+                <p className="text-xs text-[#646E68] bg-[#FAF8F5] p-2.5 rounded-xl border border-[#F3EFE9] leading-relaxed whitespace-pre-wrap break-words">
                   {messageText}
                 </p>
 

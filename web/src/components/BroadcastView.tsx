@@ -548,14 +548,15 @@ export function BroadcastView({
             </div>
           </div>
           <textarea
-            rows={4}
+            rows={6}
             required
             value={message}
             onChange={(e) => setMessage(e.target.value)}
-            className="w-full p-3.5 rounded-2xl bg-white border border-[#E8E2D9] text-sm focus:outline-none focus:border-[#1E2925]"
+            className="w-full p-3.5 rounded-2xl bg-white border border-[#E8E2D9] text-sm leading-relaxed focus:outline-none focus:border-[#1E2925]"
           />
-          <div className="p-3 rounded-2xl bg-[#E9EFEA]/70 text-xs text-[#1E2925]">
-            <span className="font-semibold">Önizləmə:</span> {previewSample}
+          <div className="p-3 rounded-2xl bg-[#E9EFEA]/70 text-xs text-[#1E2925] space-y-1">
+            <span className="font-semibold block">Önizləmə:</span>
+            <p className="whitespace-pre-wrap break-words leading-relaxed">{previewSample}</p>
           </div>
         </div>
 
