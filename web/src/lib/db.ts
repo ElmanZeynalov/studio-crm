@@ -1577,7 +1577,7 @@ export const db = {
       .select('*')
       .or('kind.neq.broadcast,status.neq.cancelled')
       .order('created_at', { ascending: false })
-      .limit(1000);
+      .limit(2500);
     if (error) throw new Error(error.message);
     return data || [];
   },

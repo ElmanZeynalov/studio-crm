@@ -43,7 +43,10 @@ export async function POST(req: NextRequest) {
         console.warn('[api/broadcast] GATEWAY_URL təyin edilməyib.');
         gatewayResult = { ok: false, error: 'GATEWAY_URL təyin edilməyib' };
       } else {
-        gatewayResult = await callGateway('/jobs/process', { method: 'POST' });
+        gatewayResult = await callGateway('/jobs/process', {
+          method: 'POST',
+          body: { resume: true },
+        });
         if (!gatewayResult.ok) {
           console.error('[api/broadcast] Gateway /jobs/process xətası:', gatewayResult.error);
         } else {
@@ -73,5 +76,11 @@ export async function DELETE() {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   await db.cancelAllQueuedBroadcasts();
+  if (isGatewayConfigured()) {
+    await callGateway('/jobs/process', {
+      method: 'POST',
+      body: { clearPause: true },
+    }).catch(() => null);
+  }
   return NextResponse.json({ ok: true });
 }

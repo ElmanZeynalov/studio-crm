@@ -23,6 +23,9 @@ let isShuttingDown = false;
 let reconnectTimer: NodeJS.Timeout | null = null;
 let lastError: string | null = null;
 let lastRunAt: string | null = null;
+let lastMessageSentAtMs = 0;
+let consecutiveSendFailures = 0;
+let autoPausedReason: string | null = null;
 const recentLogs: string[] = [];
 
 function pushLog(msg: string, isError = false) {
@@ -39,6 +42,15 @@ function pushLog(msg: string, isError = false) {
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function sleepWithCancelCheck(ms: number) {
+  let remaining = ms;
+  while (remaining > 0 && !isShuttingDown && !autoPausedReason && sock && currentStatus === 'connected') {
+    const step = Math.min(remaining, 2000);
+    await sleep(step);
+    remaining -= step;
+  }
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -107,10 +119,23 @@ export function getWaState() {
     qr: currentQrDataUrl,
     phone: currentPhone,
     processingQueue: isProcessingQueue,
+    autoPausedReason,
     lastError,
     lastRunAt,
     recentLogs: recentLogs.slice(0, 25),
   };
+}
+
+export function clearQueuePause() {
+  autoPausedReason = null;
+  consecutiveSendFailures = 0;
+  lastError = null;
+}
+
+export function resumeWhatsappQueue() {
+  clearQueuePause();
+  pushLog('[queue] Növbə istifadəçi tərəfindən davam etdirildi.');
+  void processWhatsappQueue();
 }
 
 export function stopWhatsapp() {
@@ -244,6 +269,7 @@ export async function startWhatsapp() {
 }
 
 export async function logoutWhatsapp() {
+  clearQueuePause();
   try {
     if (sock) {
       await sock.logout();
@@ -262,7 +288,11 @@ export async function logoutWhatsapp() {
  */
 export async function processWhatsappQueue() {
   if (isProcessingQueue) {
-    pushLog('[queue] Öncəki göndəriş dövrü hələ davam edir, gözlənilir.');
+    console.log('[queue] Öncəki göndəriş dövrü hələ davam edir, gözlənilir.');
+    return;
+  }
+  if (autoPausedReason) {
+    console.log(`[queue] Növbə avtomatik dayandırılıb: ${autoPausedReason}`);
     return;
   }
   if (!sock || currentStatus !== 'connected') {
@@ -307,10 +337,10 @@ export async function processWhatsappQueue() {
       return;
     }
 
-    pushLog(`[queue] ${jobs.length} mesaj növbədən götürüldü, göndərilir...`);
+    pushLog(`[queue] ${jobs.length} mesaj növbədən götürüldü, 60–90 san fasilə ilə göndərilir...`);
 
     for (let i = 0; i < jobs.length; i++) {
-      if (!sock || currentStatus !== 'connected' || isShuttingDown) {
+      if (!sock || currentStatus !== 'connected' || isShuttingDown || autoPausedReason) {
         pushLog(`[queue] Döngü dayandı: status=${currentStatus}`, true);
         break;
       }
@@ -322,7 +352,7 @@ export async function processWhatsappQueue() {
         .eq('id', job.id)
         .maybeSingle();
 
-      if (!freshJob || freshJob.status === 'cancelled' || freshJob.status === 'sent') {
+      if (!freshJob || (freshJob.status !== 'queued' && freshJob.status !== 'pending')) {
         continue;
       }
 
@@ -347,7 +377,29 @@ export async function processWhatsappQueue() {
               error_message: reason,
             })
             .eq('id', job.id);
+          await sleep(400);
           continue;
+        }
+
+        if (lastMessageSentAtMs > 0) {
+          const targetDelayMs = randomDelayMs();
+          const elapsed = Date.now() - lastMessageSentAtMs;
+          const waitMs = Math.max(0, targetDelayMs - elapsed);
+          if (waitMs > 0) {
+            await sleepWithCancelCheck(waitMs);
+          }
+          if (!sock || currentStatus !== 'connected' || isShuttingDown || autoPausedReason) {
+            pushLog(`[queue] Döngü gözləmə zamanı dayandı: status=${currentStatus}`, true);
+            break;
+          }
+          const { data: recheckedJob } = await supabase
+            .from('whatsapp_jobs')
+            .select('status')
+            .eq('id', job.id)
+            .maybeSingle();
+          if (!recheckedJob || (recheckedJob.status !== 'queued' && recheckedJob.status !== 'pending')) {
+            continue;
+          }
         }
 
         const targetJid = typeof exists.jid === 'string' && exists.jid ? exists.jid : jid;
@@ -357,6 +409,9 @@ export async function processWhatsappQueue() {
           25000,
           `sendMessage(${targetJid})`
         );
+
+        lastMessageSentAtMs = Date.now();
+        consecutiveSendFailures = 0;
 
         await supabase
           .from('whatsapp_jobs')
@@ -368,18 +423,41 @@ export async function processWhatsappQueue() {
           .eq('id', job.id);
 
         pushLog(`[queue] Göndərildi (${i + 1}/${jobs.length}) -> ${targetJid}`);
-
-        if (i < jobs.length - 1) {
-          await sleep(randomDelayMs());
-        }
       } catch (sendErr) {
+        if (step === 'sendMessage') {
+          lastMessageSentAtMs = Date.now();
+        }
+        consecutiveSendFailures += 1;
+
         const rawMsg = sendErr instanceof Error ? sendErr.message : String(sendErr);
         const boomCode = (sendErr as { output?: { statusCode?: number } })?.output?.statusCode;
         const msg = `[${step}] ${rawMsg}${boomCode ? ` (HTTP ${boomCode})` : ''}`;
         pushLog(`[queue] Göndərmə xətası (${jid}): ${msg}`, true);
 
+        const isRestrictedError =
+          boomCode === 401 ||
+          boomCode === 403 ||
+          boomCode === 429 ||
+          /restrict|spam|not-authorized|forbidden|blocked|rate.?limit|kısıt/i.test(rawMsg);
         const isSocketTimeoutOrClosed =
           /Timed Out|Connection Closed|408|428|515|closed/i.test(msg);
+
+        if (isRestrictedError || consecutiveSendFailures >= 5) {
+          if (!isSocketTimeoutOrClosed) {
+            await supabase
+              .from('whatsapp_jobs')
+              .update({
+                status: 'failed',
+                error_message: msg,
+              })
+              .eq('id', job.id);
+          }
+          autoPausedReason = isRestrictedError
+            ? `WhatsApp məhdudiyyət/spam xəbərdarlığı (${msg}). Hesabı qorumaq üçün növbə avtomatik dayandırıldı.`
+            : `Ardıcıl ${consecutiveSendFailures} göndərmə xətası (${msg}). Hesabı qorumaq üçün növbə avtomatik dayandırıldı.`;
+          pushLog(`[queue] AVTO-DAYANDIRMA: ${autoPausedReason}`, true);
+          break;
+        }
 
         if (isSocketTimeoutOrClosed) {
           pushLog('[queue] Socket dondu/vaxt aşımı — WhatsApp yenidən qoşulur...', true);

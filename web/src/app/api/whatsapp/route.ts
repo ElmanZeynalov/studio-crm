@@ -48,7 +48,10 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === 'process_now') {
-    const res = await callGateway('/jobs/process', { method: 'POST' });
+    const res = await callGateway('/jobs/process', {
+      method: 'POST',
+      body: body.resume ? { resume: true } : undefined,
+    });
     if (!res.ok) {
       console.error('[api/whatsapp] process_now xətası:', res.error);
     }

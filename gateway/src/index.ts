@@ -3,9 +3,11 @@ import cors from 'cors';
 import cron from 'node-cron';
 import { config } from './config.js';
 import {
+  clearQueuePause,
   getWaState,
   logoutWhatsapp,
   processWhatsappQueue,
+  resumeWhatsappQueue,
   startWhatsapp,
   stopWhatsapp,
 } from './whatsapp.js';
@@ -50,9 +52,17 @@ app.post('/whatsapp/logout', requireSecret, async (_req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/jobs/process', requireSecret, async (_req, res) => {
-  console.log('[gateway] POST /jobs/process çağırıldı');
-  void processWhatsappQueue();
+app.post('/jobs/process', requireSecret, async (req, res) => {
+  const resume = Boolean(req.body?.resume);
+  const clearPause = Boolean(req.body?.clearPause);
+  console.log('[gateway] POST /jobs/process çağırıldı', { resume, clearPause });
+  if (clearPause) {
+    clearQueuePause();
+  } else if (resume) {
+    resumeWhatsappQueue();
+  } else {
+    void processWhatsappQueue();
+  }
   res.json({ ok: true, state: getWaState() });
 });
 

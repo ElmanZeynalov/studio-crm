@@ -36,6 +36,7 @@ interface GatewayDiagnostics {
     status?: string;
     phone?: string | null;
     processingQueue?: boolean;
+    autoPausedReason?: string | null;
     lastError?: string | null;
     lastRunAt?: string | null;
     recentLogs?: string[];
@@ -246,6 +247,15 @@ export function BroadcastView({
     return formatPersonalizedMessage(message, sample);
   }, [message, targetClients, clients]);
 
+  const estimatedDurationLabel = useMemo(() => {
+    if (targetClients.length <= 1) return '';
+    const avgMinutes = Math.round(((targetClients.length - 1) * 75) / 60);
+    if (avgMinutes < 60) return `~${Math.max(1, avgMinutes)} dəq`;
+    const hours = Math.floor(avgMinutes / 60);
+    const mins = avgMinutes % 60;
+    return mins > 0 ? `~${hours} saat ${mins} dəq` : `~${hours} saat`;
+  }, [targetClients.length]);
+
   const filteredCustomClients = useMemo(() => {
     const q = customSearch.trim().toLowerCase();
     const qDigits = q.replace(/\D/g, '');
@@ -304,7 +314,7 @@ export function BroadcastView({
         );
       } else {
         setNotice(
-          `${data.queuedCount} müştəriyə mesaj növbəyə alındı. Gateway onları 5–12 san fasilə ilə göndərəcək.`
+          `${data.queuedCount} müştəriyə mesaj növbəyə alındı. Gateway onları 60–90 san fasilə ilə göndərəcək.`
         );
       }
       await Promise.all([onRefreshAll(), fetchGatewayDiagnostics()]);
@@ -316,14 +326,14 @@ export function BroadcastView({
     }
   };
 
-  const handleProcessNow = async () => {
+  const handleProcessNow = async (resume = false) => {
     setProbing(true);
     setError('');
     try {
       const res = await fetch('/api/whatsapp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'process_now' }),
+        body: JSON.stringify({ action: 'process_now', resume }),
       });
       const data = await res.json();
       console.info('[WhatsApp Process Now] Cavab:', data);
@@ -569,10 +579,26 @@ export function BroadcastView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-[#646E68] bg-white px-3.5 py-2.5 rounded-2xl border border-[#E8E2D9]">
-          <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-          <span>Ban qorunması: mesajlar təsadüfi 5–12 saniyə fasilə ilə göndərilir.</span>
+        <div className="flex items-start gap-2 text-xs text-[#646E68] bg-white px-3.5 py-2.5 rounded-2xl border border-[#E8E2D9]">
+          <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+          <span>
+            Ban qorunması: mesajlar təsadüfi <strong>60–90 saniyə</strong> fasilə ilə göndərilir
+            {estimatedDurationLabel
+              ? ` (${targetClients.length} müştəri ≈ ${estimatedDurationLabel})`
+              : ''}
+            . Ardıcıl xəta və ya məhdudiyyət halında növbə avtomatik dayanır.
+          </span>
         </div>
+
+        {!message.toLowerCase().includes('{{ad}}') && targetClients.length >= 20 && (
+          <div className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 px-3.5 py-2.5 rounded-2xl border border-amber-200">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Məsləhət: Mətnə <strong>{'{{ad}}'}</strong> əlavə edin ki, hamıya eyni şablon
+              getməsin (spam riskini azaldır).
+            </span>
+          </div>
+        )}
 
         {error && <p className="text-sm text-rose-600 font-medium">{error}</p>}
         {notice && (
@@ -605,14 +631,33 @@ export function BroadcastView({
         </div>
       </form>
 
-      {(gatewayDebug?.gatewayError || gatewayDebug?.gatewayLive?.lastError) && (
-        <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-1">
+      {(gatewayDebug?.gatewayError ||
+        gatewayDebug?.gatewayLive?.lastError ||
+        gatewayDebug?.gatewayLive?.autoPausedReason) && (
+        <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
           <div className="flex items-center gap-1.5 font-bold">
-            <AlertTriangle className="w-4 h-4 shrink-0" /> Gateway Diaqnostika Xətası
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            {gatewayDebug?.gatewayLive?.autoPausedReason
+              ? 'Növbə Hesabı Qorumaq Üçün Avtomatik Dayandırıldı'
+              : 'Gateway Diaqnostika Xətası'}
           </div>
           {gatewayDebug.gatewayError && <p>Bağlantı: {gatewayDebug.gatewayError}</p>}
-          {gatewayDebug.gatewayLive?.lastError && (
-            <p>Son xəta: {gatewayDebug.gatewayLive.lastError}</p>
+          {gatewayDebug.gatewayLive?.autoPausedReason && (
+            <p>{gatewayDebug.gatewayLive.autoPausedReason}</p>
+          )}
+          {gatewayDebug.gatewayLive?.lastError &&
+            gatewayDebug.gatewayLive.lastError !== gatewayDebug.gatewayLive?.autoPausedReason && (
+              <p>Son xəta: {gatewayDebug.gatewayLive.lastError}</p>
+            )}
+          {gatewayDebug.gatewayLive?.autoPausedReason && queuedCount > 0 && (
+            <button
+              type="button"
+              disabled={probing}
+              onClick={() => void handleProcessNow(true)}
+              className="px-3 py-1.5 rounded-xl bg-rose-700 text-white text-xs font-semibold min-block-size-0"
+            >
+              {probing ? 'Başladılır...' : 'Məhdudiyyət Bitibsə Davam Et'}
+            </button>
           )}
         </div>
       )}
@@ -628,7 +673,7 @@ export function BroadcastView({
               <button
                 type="button"
                 disabled={probing}
-                onClick={handleProcessNow}
+                onClick={() => void handleProcessNow(false)}
                 className="px-2.5 py-1 rounded-lg bg-[#F3EFE9] text-[#17201C] text-[11px] font-semibold flex items-center gap-1 min-block-size-0"
               >
                 <RefreshCw className={`w-3 h-3 ${probing ? 'animate-spin' : ''}`} />
