@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Moon,
   RefreshCw,
   RotateCcw,
@@ -49,6 +50,107 @@ interface GatewayDiagnostics {
 
 type AudienceMode = 'all' | 'dormant_60' | 'non_active_correction' | 'custom';
 
+const AVG_MSG_SECONDS = 75;
+const BAKU_OFFSET_MS = 4 * 3600 * 1000;
+
+function formatClockSeconds(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const days = Math.floor(safe / 86400);
+  const rem = safe % 86400;
+  const h = Math.floor(rem / 3600);
+  const m = Math.floor((rem % 3600) / 60);
+  const s = rem % 60;
+  const hhmmss = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return days > 0 ? `${days}g ${hhmmss}` : hhmmss;
+}
+
+function formatDurationSummary(totalSeconds: number): string {
+  const totalMins = Math.max(1, Math.round(totalSeconds / 60));
+  if (totalMins < 60) return `${totalMins} dəq`;
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  return m > 0 ? `${h} saat ${m} dəq` : `${h} saat`;
+}
+
+function formatBakuEtaTime(nowMs: number, finishMs: number): string {
+  const nowBaku = new Date(nowMs + BAKU_OFFSET_MS);
+  const endBaku = new Date(finishMs + BAKU_OFFSET_MS);
+  const nowDayStart = Date.UTC(
+    nowBaku.getUTCFullYear(),
+    nowBaku.getUTCMonth(),
+    nowBaku.getUTCDate()
+  );
+  const endDayStart = Date.UTC(
+    endBaku.getUTCFullYear(),
+    endBaku.getUTCMonth(),
+    endBaku.getUTCDate()
+  );
+  const diffDays = Math.round((endDayStart - nowDayStart) / 86400_000);
+  const hh = String(endBaku.getUTCHours()).padStart(2, '0');
+  const mm = String(endBaku.getUTCMinutes()).padStart(2, '0');
+  if (diffDays === 0) return `Bu gün ${hh}:${mm}`;
+  if (diffDays === 1) return `Sabah ${hh}:${mm}`;
+  const dd = String(endBaku.getUTCDate()).padStart(2, '0');
+  const mo = String(endBaku.getUTCMonth() + 1).padStart(2, '0');
+  return `${dd}.${mo} ${hh}:${mm}`;
+}
+
+function computeBroadcastEta(
+  nowMs: number,
+  queuedCount: number,
+  latestSentAtMs: number,
+  quietPaused: boolean,
+  autoPaused: boolean
+): {
+  countdownText: string;
+  etaLabel: string;
+  activeDurationLabel: string;
+} | null {
+  if (queuedCount <= 0 || nowMs <= 0) return null;
+
+  const elapsedSinceLastMs = latestSentAtMs > 0 ? Math.max(0, nowMs - latestSentAtMs) : 0;
+  let currentMsgWaitSec = 0;
+  if (autoPaused || quietPaused) {
+    currentMsgWaitSec = AVG_MSG_SECONDS;
+  } else if (latestSentAtMs > 0 && elapsedSinceLastMs < AVG_MSG_SECONDS * 1000) {
+    currentMsgWaitSec = Math.max(1, AVG_MSG_SECONDS - Math.floor(elapsedSinceLastMs / 1000));
+  }
+
+  const activeSeconds = Math.max(
+    10,
+    (queuedCount - 1) * AVG_MSG_SECONDS + currentMsgWaitSec
+  );
+
+  let remMs = activeSeconds * 1000;
+  let curMs = nowMs;
+  for (let step = 0; step < 14 && remMs > 0; step++) {
+    const b = new Date(curMs + BAKU_OFFSET_MS);
+    const h = b.getUTCHours();
+    const m = b.getUTCMinutes();
+    const s = b.getUTCSeconds();
+    const ms = b.getUTCMilliseconds();
+    if (h < 9) {
+      curMs += (9 - h) * 3600_000 - m * 60_000 - s * 1000 - ms;
+    } else {
+      const toMidnightMs = (24 - h) * 3600_000 - m * 60_000 - s * 1000 - ms;
+      if (remMs <= toMidnightMs) {
+        curMs += remMs;
+        remMs = 0;
+      } else {
+        remMs -= toMidnightMs;
+        curMs += toMidnightMs;
+      }
+    }
+  }
+
+  const wallSecondsLeft = Math.max(0, Math.round((curMs - nowMs) / 1000));
+  return {
+    countdownText: formatClockSeconds(wallSecondsLeft),
+    etaLabel: formatBakuEtaTime(nowMs, curMs),
+    activeDurationLabel: formatDurationSummary(activeSeconds),
+  };
+}
+
 function formatPersonalizedMessage(template: string, client: Client): string {
   const displayName = client.full_name?.trim() || client.code;
   return template
@@ -88,6 +190,7 @@ export function BroadcastView({
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [nowMs, setNowMs] = useState(0);
 
   const clientsById = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
   const clientsByPhoneDigits = useMemo(() => {
@@ -139,6 +242,19 @@ export function BroadcastView({
   const sentCount = allBroadcastJobs.filter((j) => j.status === 'sent').length;
   const failedCount = allBroadcastJobs.filter((j) => j.status === 'failed').length;
   const totalCount = sentCount + failedCount + queuedCount;
+  const completedCount = sentCount + failedCount;
+  const progressPct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+
+  const latestSentAtMs = useMemo(() => {
+    let maxMs = 0;
+    for (const j of allBroadcastJobs) {
+      if (j.status === 'sent' && j.sent_at) {
+        const t = new Date(j.sent_at).getTime();
+        if (Number.isFinite(t) && t > maxMs) maxMs = t;
+      }
+    }
+    return maxMs;
+  }, [allBroadcastJobs]);
 
   // Əvvəlcə son tamamlananları (Göndərildi/Xəta), sonra növbədəkiləri göstər
   const sortedBroadcastJobs = useMemo(() => {
@@ -246,6 +362,34 @@ export function BroadcastView({
     }, 5000);
     return () => clearInterval(timer);
   }, [queuedCount, onRefreshAll, fetchGatewayDiagnostics]);
+
+  useEffect(() => {
+    if (queuedCount === 0) return;
+    const init = setTimeout(() => setNowMs(Date.now()), 0);
+    const tick = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => {
+      clearTimeout(init);
+      clearInterval(tick);
+    };
+  }, [queuedCount]);
+
+  const broadcastEta = useMemo(
+    () =>
+      computeBroadcastEta(
+        nowMs,
+        queuedCount,
+        latestSentAtMs,
+        Boolean(gatewayDebug?.gatewayLive?.quietHoursActive),
+        Boolean(gatewayDebug?.gatewayLive?.autoPausedReason)
+      ),
+    [
+      nowMs,
+      queuedCount,
+      latestSentAtMs,
+      gatewayDebug?.gatewayLive?.quietHoursActive,
+      gatewayDebug?.gatewayLive?.autoPausedReason,
+    ]
+  );
 
   const previewSample = useMemo(() => {
     const sample = targetClients[0] || clients[0];
@@ -754,6 +898,44 @@ export function BroadcastView({
                 ))}
             </div>
           </div>
+
+          {queuedCount > 0 && broadcastEta && (
+            <div className="p-3.5 rounded-2xl bg-white border border-[#E8E2D9] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#646E68]">
+                  <Clock className="w-3.5 h-3.5 text-[#B88655] shrink-0" />
+                  <span>
+                    {gatewayDebug?.gatewayLive?.autoPausedReason
+                      ? 'Avto-əyləc (gözləmədə)'
+                      : gatewayDebug?.gatewayLive?.quietHoursActive
+                      ? 'Gecə fasiləsi (09:00-da davam)'
+                      : 'Bitməsinə qalan vaxt'}
+                  </span>
+                </div>
+                <span className="font-mono text-base font-bold text-[#1E2925] tabular-nums">
+                  {gatewayDebug?.gatewayLive?.autoPausedReason
+                    ? 'Dayandırılıb'
+                    : broadcastEta.countdownText}
+                </span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-[#F3EFE9] overflow-hidden">
+                <div
+                  className="h-full bg-[#1E2925] rounded-full transition-all duration-500"
+                  style={{ width: `${Math.max(completedCount > 0 ? 2 : 0, progressPct)}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-[#646E68]">
+                <span>
+                  Təxmini bitmə:{' '}
+                  <strong className="text-[#17201C]">{broadcastEta.etaLabel}</strong>
+                </span>
+                <span>
+                  {completedCount}/{totalCount} ({progressPct}%) • Aktiv iş: ~
+                  {broadcastEta.activeDurationLabel}
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* Kliklənə bilən Status Filtrləri */}
           <div className="grid grid-cols-4 gap-1.5">
