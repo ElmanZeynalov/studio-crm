@@ -1572,14 +1572,22 @@ export const db = {
         (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
       );
     }
-    const { data, error } = await getSupabase()
-      .from('whatsapp_jobs')
-      .select('*')
-      .or('kind.neq.broadcast,status.neq.cancelled')
-      .order('created_at', { ascending: false })
-      .limit(2500);
-    if (error) throw new Error(error.message);
-    return data || [];
+    const sb = getSupabase();
+    const allRows: WhatsappJob[] = [];
+    const pageSize = 1000;
+    for (let from = 0; from < 5000; from += pageSize) {
+      const { data, error } = await sb
+        .from('whatsapp_jobs')
+        .select('*')
+        .or('kind.neq.broadcast,status.neq.cancelled')
+        .order('created_at', { ascending: false })
+        .range(from, from + pageSize - 1);
+      if (error) throw new Error(error.message);
+      if (!data || data.length === 0) break;
+      allRows.push(...data);
+      if (data.length < pageSize) break;
+    }
+    return allRows;
   },
 
   async createWhatsappJobs(
@@ -1671,5 +1679,28 @@ export const db = {
       .update({ status: 'cancelled' })
       .eq('kind', 'broadcast')
       .in('status', ['queued', 'pending']);
+  },
+
+  async clearBroadcastHistory(): Promise<number> {
+    if (!isSupabaseConfigured()) {
+      const data = readLocalDb();
+      const before = data.whatsapp_jobs.length;
+      data.whatsapp_jobs = data.whatsapp_jobs.filter(
+        (j) =>
+          !(
+            (j.kind === 'broadcast' || j.kind === 'manual') &&
+            (j.status === 'sent' || j.status === 'failed' || j.status === 'cancelled')
+          )
+      );
+      writeLocalDb(data);
+      return before - data.whatsapp_jobs.length;
+    }
+    const { count, error } = await getSupabase()
+      .from('whatsapp_jobs')
+      .delete({ count: 'exact' })
+      .in('kind', ['broadcast', 'manual'])
+      .in('status', ['sent', 'failed', 'cancelled']);
+    if (error) throw new Error(error.message);
+    return count ?? 0;
   },
 };

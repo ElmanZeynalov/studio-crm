@@ -71,9 +71,14 @@ export async function POST(req: NextRequest) {
   }
 }
 
-export async function DELETE() {
+export async function DELETE(req: NextRequest) {
   if (!(await isAuthenticated())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  const scope = req.nextUrl.searchParams.get('scope');
+  if (scope === 'history') {
+    const deletedCount = await db.clearBroadcastHistory();
+    return NextResponse.json({ ok: true, deletedCount });
   }
   await db.cancelAllQueuedBroadcasts();
   if (isGatewayConfigured()) {

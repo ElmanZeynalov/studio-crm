@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Moon,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   ShieldCheck,
@@ -85,6 +86,8 @@ export function BroadcastView({
   const [historyFilter, setHistoryFilter] = useState<'all' | 'sent' | 'failed' | 'queued'>('all');
   const [historySearch, setHistorySearch] = useState('');
   const [showAllHistory, setShowAllHistory] = useState(false);
+  const [confirmingReset, setConfirmingReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const clientsById = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
   const clientsByPhoneDigits = useMemo(() => {
@@ -359,6 +362,29 @@ export function BroadcastView({
     await fetch('/api/broadcast', { method: 'DELETE' });
     setNotice('Növbədəki toplu göndəriş dayandırıldı.');
     await Promise.all([onRefreshAll(), fetchGatewayDiagnostics()]);
+  };
+
+  const handleResetHistory = async () => {
+    setResetting(true);
+    setError('');
+    try {
+      const res = await fetch('/api/broadcast?scope=history', { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Tarixçə sıfırlanarkən xəta oldu');
+        return;
+      }
+      setConfirmingReset(false);
+      setHistoryFilter('all');
+      setHistorySearch('');
+      setShowAllHistory(false);
+      setNotice(`Toplu mesaj tarixçəsi sıfırlandı (${data.deletedCount ?? 0} qeyd silindi).`);
+      await onRefreshAll();
+    } catch {
+      setError('Tarixçə sıfırlanarkən şəbəkə xətası');
+    } finally {
+      setResetting(false);
+    }
   };
 
   return (
@@ -684,17 +710,49 @@ export function BroadcastView({
             <h2 className="text-xs font-bold uppercase tracking-wider text-[#646E68]">
               Son Toplu Mesaj Tarixçəsi
             </h2>
-            {queuedCount > 0 && (
-              <button
-                type="button"
-                disabled={probing}
-                onClick={() => void handleProcessNow(false)}
-                className="px-2.5 py-1 rounded-lg bg-[#F3EFE9] text-[#17201C] text-[11px] font-semibold flex items-center gap-1 min-block-size-0"
-              >
-                <RefreshCw className={`w-3 h-3 ${probing ? 'animate-spin' : ''}`} />
-                İndi Yoxla
-              </button>
-            )}
+            <div className="flex items-center gap-1.5">
+              {queuedCount > 0 && (
+                <button
+                  type="button"
+                  disabled={probing}
+                  onClick={() => void handleProcessNow(false)}
+                  className="px-2.5 py-1 rounded-lg bg-[#F3EFE9] text-[#17201C] text-[11px] font-semibold flex items-center gap-1 min-block-size-0"
+                >
+                  <RefreshCw className={`w-3 h-3 ${probing ? 'animate-spin' : ''}`} />
+                  İndi Yoxla
+                </button>
+              )}
+              {sentCount + failedCount > 0 &&
+                (confirmingReset ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={resetting}
+                      onClick={() => void handleResetHistory()}
+                      className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-semibold min-block-size-0"
+                    >
+                      {resetting ? 'Silinir...' : 'Təsdiqlə (Sıfırla)'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resetting}
+                      onClick={() => setConfirmingReset(false)}
+                      className="px-2 py-1 rounded-lg bg-[#F3EFE9] text-[#646E68] text-[11px] font-semibold min-block-size-0"
+                    >
+                      Ləğv
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingReset(true)}
+                    className="px-2.5 py-1 rounded-lg bg-[#F3EFE9] text-[#17201C] text-[11px] font-semibold flex items-center gap-1 min-block-size-0"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Sıfırla
+                  </button>
+                ))}
+            </div>
           </div>
 
           {/* Kliklənə bilən Status Filtrləri */}
