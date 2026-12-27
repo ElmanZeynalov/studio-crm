@@ -1,6 +1,13 @@
 import 'dotenv/config';
 import { createClient } from '@supabase/supabase-js';
 
+function parseHour(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(23, Math.floor(n)));
+}
+
 export const config = {
   port: Number(process.env.PORT || 4000),
   supabaseUrl: process.env.SUPABASE_URL || '',
@@ -9,6 +16,8 @@ export const config = {
   timezone: process.env.TIMEZONE || 'Asia/Baku',
   minDelayMs: Number(process.env.BROADCAST_MIN_DELAY_MS || 60000),
   maxDelayMs: Number(process.env.BROADCAST_MAX_DELAY_MS || 90000),
+  quietStartHour: parseHour(process.env.QUIET_HOURS_START, 0),
+  quietEndHour: parseHour(process.env.QUIET_HOURS_END, 9),
   icloudIntervalMinutes: Number(process.env.ICLOUD_SYNC_INTERVAL_MINUTES || 3),
 };
 

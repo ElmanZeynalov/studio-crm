@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Moon,
   RefreshCw,
   Search,
   Send,
@@ -37,6 +38,8 @@ interface GatewayDiagnostics {
     phone?: string | null;
     processingQueue?: boolean;
     autoPausedReason?: string | null;
+    quietHoursActive?: boolean;
+    quietHoursWindow?: string;
     lastError?: string | null;
     lastRunAt?: string | null;
     recentLogs?: string[];
@@ -586,7 +589,8 @@ export function BroadcastView({
             {estimatedDurationLabel
               ? ` (${targetClients.length} müştəri ≈ ${estimatedDurationLabel})`
               : ''}
-            . Ardıcıl xəta və ya məhdudiyyət halında növbə avtomatik dayanır.
+            . Gecə <strong>00:00–09:00</strong> arası göndəriş dayanır və səhər 09:00-da
+            avtomatik davam edir.
           </span>
         </div>
 
@@ -630,6 +634,17 @@ export function BroadcastView({
           )}
         </div>
       </form>
+
+      {gatewayDebug?.gatewayLive?.quietHoursActive && (
+        <div className="p-3 rounded-2xl bg-[#F3EFE9] border border-[#E8E2D9] text-xs text-[#1E2925] flex items-start gap-2">
+          <Moon className="w-4 h-4 text-[#B88655] shrink-0 mt-0.5" />
+          <span>
+            <strong>Gecə sükutu aktivdir</strong> (
+            {gatewayDebug.gatewayLive.quietHoursWindow || '00:00–09:00'}). Gecə 12-dən sonra
+            mesaj göndərilmir; növbədəki mesajlar səhər saat 09:00-da avtomatik davam edəcək.
+          </span>
+        </div>
+      )}
 
       {(gatewayDebug?.gatewayError ||
         gatewayDebug?.gatewayLive?.lastError ||

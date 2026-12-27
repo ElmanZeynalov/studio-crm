@@ -44,9 +44,46 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function getLocalHour(timezone = config.timezone): number {
+  try {
+    const formatted = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      hour: 'numeric',
+      hourCycle: 'h23',
+    }).format(new Date());
+    const hour = Number(formatted);
+    return Number.isFinite(hour) ? hour % 24 : new Date().getHours();
+  } catch {
+    return new Date().getHours();
+  }
+}
+
+function isQuietHoursNow(): boolean {
+  const start = config.quietStartHour;
+  const end = config.quietEndHour;
+  if (start === end) return false;
+  const hour = getLocalHour(config.timezone);
+  if (start < end) {
+    return hour >= start && hour < end;
+  }
+  return hour >= start || hour < end;
+}
+
+function formatQuietWindow(): string {
+  const pad = (h: number) => `${String(h).padStart(2, '0')}:00`;
+  return `${pad(config.quietStartHour)}–${pad(config.quietEndHour)}`;
+}
+
 async function sleepWithCancelCheck(ms: number) {
   let remaining = ms;
-  while (remaining > 0 && !isShuttingDown && !autoPausedReason && sock && currentStatus === 'connected') {
+  while (
+    remaining > 0 &&
+    !isShuttingDown &&
+    !autoPausedReason &&
+    !isQuietHoursNow() &&
+    sock &&
+    currentStatus === 'connected'
+  ) {
     const step = Math.min(remaining, 2000);
     await sleep(step);
     remaining -= step;
@@ -120,6 +157,8 @@ export function getWaState() {
     phone: currentPhone,
     processingQueue: isProcessingQueue,
     autoPausedReason,
+    quietHoursActive: isQuietHoursNow(),
+    quietHoursWindow: formatQuietWindow(),
     lastError,
     lastRunAt,
     recentLogs: recentLogs.slice(0, 25),
@@ -295,6 +334,15 @@ export async function processWhatsappQueue() {
     console.log(`[queue] Növbə avtomatik dayandırılıb: ${autoPausedReason}`);
     return;
   }
+  if (isQuietHoursNow()) {
+    const quietMsg = `[queue] Gecə sükutu (${formatQuietWindow()}) aktivdir — səhər ${String(config.quietEndHour).padStart(2, '0')}:00-a qədər mesaj göndərilmir.`;
+    if (!recentLogs.slice(0, 5).some((line) => line.includes('Gecə sükutu'))) {
+      pushLog(quietMsg);
+    } else {
+      console.log(quietMsg);
+    }
+    return;
+  }
   if (!sock || currentStatus !== 'connected') {
     pushLog(
       `[queue] Göndəriş başlamadı — WhatsApp statusu: ${currentStatus}, sock=${Boolean(sock)}`,
@@ -340,6 +388,12 @@ export async function processWhatsappQueue() {
     pushLog(`[queue] ${jobs.length} mesaj növbədən götürüldü, 60–90 san fasilə ilə göndərilir...`);
 
     for (let i = 0; i < jobs.length; i++) {
+      if (isQuietHoursNow()) {
+        pushLog(
+          `[queue] Gecə sükutu (${formatQuietWindow()}) başladığı üçün göndəriş dayandırıldı.`
+        );
+        break;
+      }
       if (!sock || currentStatus !== 'connected' || isShuttingDown || autoPausedReason) {
         pushLog(`[queue] Döngü dayandı: status=${currentStatus}`, true);
         break;
@@ -387,6 +441,12 @@ export async function processWhatsappQueue() {
           const waitMs = Math.max(0, targetDelayMs - elapsed);
           if (waitMs > 0) {
             await sleepWithCancelCheck(waitMs);
+          }
+          if (isQuietHoursNow()) {
+            pushLog(
+              `[queue] Gecə sükutu (${formatQuietWindow()}) başladığı üçün göndəriş dayandırıldı.`
+            );
+            break;
           }
           if (!sock || currentStatus !== 'connected' || isShuttingDown || autoPausedReason) {
             pushLog(`[queue] Döngü gözləmə zamanı dayandı: status=${currentStatus}`, true);
